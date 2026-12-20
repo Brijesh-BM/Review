@@ -37,7 +37,7 @@ class Repair:
         self.found = 0  # pixels repaired (for the log)
         self.frames = 0  # frames that had repairs
 
-    def _flow_pair(self, y_t, y_s):
+    def _flow_pair(self, y_t, y_s, return_raw=False):
         """Flow t->s and s->t at the tracking size, scaled to full-resolution pixels."""
         import torch.nn.functional as F
         h, w = y_t.shape[-2:]
@@ -55,16 +55,20 @@ class Repair:
         v = -F.max_pool2d(-F.max_pool2d(v, 9, stride=1, padding=4), 9, stride=1, padding=4)
         scale = f_ts.new_tensor([w / fw, h / fh]).view(1, 2, 1, 1)
         up = lambda f: F.interpolate(f, size=(h, w), mode="bilinear", align_corners=False) * scale  # noqa: E731
+        if return_raw:
+            return up(f_ts), F.interpolate(v, size=(h, w), mode="bilinear", align_corners=False), (f_ts, f_st, fw, fh)
         return up(f_ts), F.interpolate(v, size=(h, w), mode="bilinear", align_corners=False)
 
-    def frame(self, prev, cur, nxt):
+    def frame(self, prev, cur, nxt, save_flow_fn=None):
         """prev/cur/nxt: (1,3,H,W) 0..1 (prev/nxt may be None at an edge or cut). Returns the repaired frame."""
         import torch
         import torch.nn.functional as F
         if prev is None or nxt is None:
             return cur
         y = _luma(cur)
-        f_p, v_p = self._flow_pair(y, _luma(prev))
+        f_p, v_p, raw_p = self._flow_pair(y, _luma(prev), return_raw=save_flow_fn is not None) if save_flow_fn is not None else (*self._flow_pair(y, _luma(prev)), None)
+        if save_flow_fn is not None and raw_p is not None:
+            save_flow_fn(*raw_p)
         f_n, v_n = self._flow_pair(y, _luma(nxt))
         wp, _ = self.c.warp(prev, f_p)
         wn, _ = self.c.warp(nxt, f_n)
@@ -87,11 +91,13 @@ class Repair:
         return cur * (1 - m) + (wp + wn) * 0.5 * m
 
 
-def dust_file(inp: Path, out: Path, *, ffmpeg, probe, device, fps, keys, emit_from, emit_to, progress, cancelled, log: Path):
+def dust_file(inp: Path, out: Path, *, ffmpeg, probe, device, fps, keys, emit_from, emit_to, progress, cancelled, log: Path, flow_cache=None):
     """Repair dust in inp into a lossless RGB FFV1 file. The first `keys` frames (colour-pin frames) are copied
     untouched; of the video frames after them, [emit_from, emit_to) are written (the others are context: used as
-    neighbours only). Returns the number of video frames written."""
+    neighbours only). If `flow_cache` dict is provided, downsampled (prev, cur) flow pairs are stored so colorize.py
+    skips redundant RAFT calls. Returns the number of video frames written."""
     import torch
+    import torch.nn.functional as F
     import colorize
 
     w, h, n = probe(inp)
@@ -107,7 +113,15 @@ def dust_file(inp: Path, out: Path, *, ffmpeg, probe, device, fps, keys, emit_fr
     def emit(i, prev, cur, nxt):
         nonlocal written
         if emit_from <= i < emit_to:
-            colorize._write(enc, rep.frame(prev, cur, nxt))
+            saver = None
+            if flow_cache is not None and prev is not None:
+                G = colorize.FLOW_SIZE
+                def saver(f_ts, f_st, fw, fh):
+                    sc = f_ts.new_tensor([G / fw, G / fh]).view(1, 2, 1, 1)
+                    d1 = (F.interpolate(f_ts, size=(G, G), mode="bilinear", align_corners=False) * sc).to("cpu", torch.float16).numpy()
+                    d2 = (F.interpolate(f_st, size=(G, G), mode="bilinear", align_corners=False) * sc).to("cpu", torch.float16).numpy()
+                    flow_cache[(i - 1, i)] = (d1, d2)
+            colorize._write(enc, rep.frame(prev, cur, nxt, save_flow_fn=saver))
             written += 1
 
     def same_shot(a, b):

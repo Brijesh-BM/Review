@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [main, 'fix/**']
+  pull_request:
+
+jobs:
+  node-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install FFmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Run Node unit & HTTP integration tests
+        run: npm test
+
+  python-syntax-and-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check Python syntax
+        run: python -m py_compile gpu-worker/worker.py gpu-worker/engines.py gpu-worker/colorize.py gpu-worker/dust.py gpu-worker/steady.py gpu-worker/smoke_test.py
+      - name: Install minimal worker deps & run CPU smoke test
+        run: |
+          pip install --quiet fastapi uvicorn python-multipart Pillow numpy cryptography
+          RUN_BENCH=0 python gpu-worker/smoke_test.py
+
+  docker-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build server Docker image
+        run: docker build -t revive:ci .

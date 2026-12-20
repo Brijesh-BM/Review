@@ -1,25 +1,29 @@
-# Revive4K on the internet, with automatic HTTPS (Let's Encrypt) from Caddy.
+# Revive on the internet, with automatic HTTPS (Let's Encrypt) from Caddy.
 #   1. Point your domain's DNS (A record) at this server.
 #   2. Put DOMAIN=video.example.com in a file named .env next to this one.
 #   3. docker compose up -d
-#   4. docker compose logs revive4k   -> shows the one-time setup code for the admin account
+#   4. docker compose logs revive      -> shows the one-time setup code for the admin account
 services:
-  revive4k:
+  revive:
     build: .
     restart: unless-stopped
     environment:
       TRUST_PROXY: "1"          # Caddy terminates HTTPS and forwards to us
       # MAX_ACTIVE_JOBS: "4"
       # LOCAL_SLOTS: "2"
+      # STRICT_PRIVACY: "1"
+      # RETENTION_DAYS: "30"
     volumes:
-      - revive4k-data:/data     # uploads, renders, accounts: keep this volume and its backups safe
+      - revive-data:/data       # uploads, renders, accounts: keep this volume and its backups safe
     expose:
       - "4000"                  # reachable only through Caddy, never directly
 
   caddy:
     image: caddy:2
     restart: unless-stopped
-    depends_on: [revive4k]
+    depends_on:
+      revive:
+        condition: service_healthy
     ports:
       - "80:80"
       - "443:443"
@@ -32,6 +36,6 @@ services:
       - caddy-config:/config
 
 volumes:
-  revive4k-data:
+  revive-data:
   caddy-data:
   caddy-config:

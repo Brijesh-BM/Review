@@ -113,8 +113,39 @@ def load(models_dir: Path, model_id: str, dev):
 
 # ---------------------------------------------------------------- colour maths (torch, NCHW, values 0..1)
 def _lab_tools():
-    # DDColor's own colour conversion (kornia, Apache-2.0), as packaged with its spandrel loader.
-    from spandrel_extra_arches.architectures.DDColor.__color import lab_to_rgb, rgb_to_lab
+    """Pure-PyTorch sRGB (0..1) <-> CIE Lab (D65) conversion, with no fragile private imports.
+    Uses standard IEC 61966-2-1 sRGB linearization and CIE D65 whitepoint (L* in 0..100, a*/b* in ~-128..127).
+    """
+    import torch
+
+    def rgb_to_lab(rgb):
+        c = rgb.clamp(0, 1)
+        lin = torch.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055).clamp(min=1e-8) ** 2.4)
+        r, g, b = lin[:, 0:1], lin[:, 1:2], lin[:, 2:3]
+        x = (0.4124564 * r + 0.3575761 * g + 0.1804375 * b) / 0.95047
+        y = 0.2126729 * r + 0.7151522 * g + 0.0721750 * b
+        z = (0.0193339 * r + 0.1191920 * g + 0.9503041 * b) / 1.08883
+        eps, kappa = 216 / 24389, 24389 / 27
+        f = lambda t: torch.where(t > eps, t.clamp(min=1e-12) ** (1 / 3), (kappa * t + 16) / 116)
+        fx, fy, fz = f(x), f(y), f(z)
+        return torch.cat([116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)], dim=1)
+
+    def lab_to_rgb(lab):
+        L, a, b = lab[:, 0:1], lab[:, 1:2], lab[:, 2:3]
+        fy = (L + 16) / 116
+        fx = fy + a / 500
+        fz = fy - b / 200
+        eps = 6 / 29
+        finv = lambda t: torch.where(t > eps, t ** 3, 3 * (eps ** 2) * (t - 4 / 29))
+        x = 0.95047 * finv(fx)
+        y = finv(fy)
+        z = 1.08883 * finv(fz)
+        r = 3.2404542 * x - 1.5371385 * y - 0.4985314 * z
+        g = -0.9692660 * x + 1.8760108 * y + 0.0415560 * z
+        bl = 0.0556434 * x - 0.2040259 * y + 1.0572252 * z
+        lin = torch.cat([r, g, bl], dim=1).clamp(0, 1)
+        return torch.where(lin <= 0.0031308, 12.92 * lin, 1.055 * lin.clamp(min=1e-8) ** (1 / 2.4) - 0.055).clamp(0, 1)
+
     return rgb_to_lab, lab_to_rgb
 
 
@@ -292,6 +323,57 @@ def pins_available() -> bool:
         return False
 
 
+def predict_single_mask(arr: np.ndarray, prompt: dict, models_dir: Path, dev) -> np.ndarray:
+    """Single-image SAM 2.1 mask prediction supporting point, box, and negative points.
+    Returns float32 (H, W) mask in [0, 1].
+    """
+    import torch
+    from transformers import Sam2Model, Sam2Processor
+
+    x = float(prompt.get("x", -1))
+    y = float(prompt.get("y", -1))
+    if not (0 <= x <= 1 and 0 <= y <= 1):
+        raise ValueError("x and y must be in [0, 1]")
+    h, w = arr.shape[:2]
+    cache = str(models_dir / "sam2")
+    proc = _sam_img.get("proc")
+    model = _sam_img.get("model")
+    if model is None:
+        proc = Sam2Processor.from_pretrained(PIN_MODEL, cache_dir=cache)
+        model = Sam2Model.from_pretrained(PIN_MODEL, cache_dir=cache).to(dev).eval()
+        _sam_img["proc"], _sam_img["model"] = proc, model
+
+    kwargs = {}
+    if prompt.get("x2") is not None and prompt.get("y2") is not None:
+        x2, y2 = float(prompt["x2"]), float(prompt["y2"])
+        if not (0 <= x2 <= 1 and 0 <= y2 <= 1):
+            raise ValueError("x2 and y2 must be in [0, 1]")
+        box = [min(x, x2) * (w - 1), min(y, y2) * (h - 1), max(x, x2) * (w - 1), max(y, y2) * (h - 1)]
+        kwargs["input_boxes"] = [[box]]
+        neg = prompt.get("neg") or []
+        if neg:
+            kwargs["input_points"] = [[[[float(nx) * (w - 1), float(ny) * (h - 1)] for nx, ny in neg]]]
+            kwargs["input_labels"] = [[[0] * len(neg)]]
+    else:
+        pts = [[x * (w - 1), y * (h - 1)]]
+        labels = [1]
+        for nx, ny in (prompt.get("neg") or [])[:20]:
+            pts.append([float(nx) * (w - 1), float(ny) * (h - 1)])
+            labels.append(0)
+        kwargs["input_points"] = [[pts]]
+        kwargs["input_labels"] = [[labels]]
+
+    inputs = proc(images=arr, return_tensors="pt", **kwargs).to(dev)
+    with torch.inference_mode():
+        outputs = model(**inputs, multimask_output=False)
+    masks = proc.post_process_masks(outputs.pred_masks.cpu(), inputs["original_sizes"])[0]
+    m = masks[0, 0].float().numpy()
+    return np.clip(m, 0.0, 1.0)
+
+
+_sam_img = {"model": None, "proc": None}
+
+
 def _sam2(models_dir: Path, dev):
     if _sam["model"] is None:
         from transformers import Sam2VideoModel, Sam2VideoProcessor
@@ -307,14 +389,16 @@ class Pins:
     per key frame); inside the object the pin's colour replaces the model's guess. Brightness and detail stay the
     film's own (rule 1): only a* b* change, slightly less saturated in deep shadow, as real colour is."""
 
-    def __init__(self, pins, keys, models_dir: Path, dev):
+    def __init__(self, pins, keys, models_dir: Path, dev, single_frame: bool = False):
         import torch
         rgb_to_lab, _ = _lab_tools()
-        self.pins, self.dev = pins, dev
-        self.model, self.proc = _sam2(models_dir, dev)
+        self.pins, self.dev, self.models_dir = pins, dev, models_dir
+        self.single_frame = single_frame
+        self.model, self.proc = (None, None) if single_frame else _sam2(models_dir, dev)
         self.by_key = {k: [i for i, q in enumerate(pins) if q["key"] == k] for k in range(keys)}
         self.sessions = {}  # key -> SAM 2 session, started on the key frame
         self.next = {}  # key -> next frame index in that session (explicit: pruning makes counting unreliable)
+        self.key_hist = {}  # key -> low-res appearance fingerprint for remote-keyframe sanity check
         self.ab, self.l = [], []
         for q in pins:
             c = torch.tensor([int(q["color"][i:i + 2], 16) / 255 for i in (1, 3, 5)]).view(1, 3, 1, 1)
@@ -322,6 +406,7 @@ class Pins:
             self.l.append(float(lab[0, 0]))
             self.ab.append(lab[:, 1:])
         self.found = [0] * len(pins)  # frames where each pin's object was found (for the log)
+        self.warnings = []
 
     def _pixels(self, arr):
         return self.proc(images=arr, device=self.dev, return_tensors="pt")
@@ -332,16 +417,28 @@ class Pins:
         idx = self.by_key.get(k)
         if not idx:
             return
+        if self.single_frame:
+            # Fast single-image path (Revive Images): no video tracking session needed.
+            self.sessions[k] = arr
+            return
         h, w = arr.shape[:2]
         inputs = self._pixels(arr)
         sess = self.proc.init_video_session(inference_device=self.dev, dtype=torch.float32)
         for i in idx:
             q = self.pins[i]
+            neg = q.get("neg") or []
             if "x2" in q:  # a box says exactly which object (a shirt, not the whole person)
                 box = [min(q["x"], q["x2"]) * (w - 1), min(q["y"], q["y2"]) * (h - 1), max(q["x"], q["x2"]) * (w - 1), max(q["y"], q["y2"]) * (h - 1)]
                 prompt = {"input_boxes": [[box]]}
+                if neg:
+                    prompt["input_points"] = [[[[float(nx) * (w - 1), float(ny) * (h - 1)] for nx, ny in neg]]]
+                    prompt["input_labels"] = [[[0] * len(neg)]]
             else:
-                prompt = {"input_points": [[[[q["x"] * (w - 1), q["y"] * (h - 1)]]]], "input_labels": [[[1]]]}
+                pts = [[q["x"] * (w - 1), q["y"] * (h - 1)]] + [[float(nx) * (w - 1), float(ny) * (h - 1)] for nx, ny in neg]
+                labels = [1] + [0] * len(neg)
+                prompt = {"input_points": [[pts]], "input_labels": [[labels]]}
+            if abs(int(q.get("key_offset", 0))) > 48:
+                self.warnings.append(f"pin {i}: key frame is {q.get('key_offset')} frames from segment start (non-adjacent tracking may drift)")
             self.proc.add_inputs_to_inference_session(inference_session=sess, frame_idx=0, obj_ids=i + 1,
                                                       original_size=inputs.original_sizes[0], **prompt)
         self.model(inference_session=sess, frame=inputs.pixel_values[0], frame_idx=0)
@@ -350,16 +447,25 @@ class Pins:
 
     def _prune(self, sess, now):
         # Streaming keeps every frame and its tracking memory; only the last few are ever looked at.
+        # Guard private HuggingFace internals so minor transformers upgrades cannot crash a render.
         old = now - PIN_MEMORY
-        if sess.processed_frames:
-            for f in [f for f in sess.processed_frames if 0 < f < now]:
-                del sess.processed_frames[f]
-        for per in sess.output_dict_per_obj.values():
-            for f in [f for f in per["non_cond_frame_outputs"] if f < old]:
-                del per["non_cond_frame_outputs"][f]
-        for per in sess.frames_tracked_per_obj.values():
-            for f in [f for f in per if 0 < f < old]:
-                del per[f]
+        proc_frames = getattr(sess, "processed_frames", None)
+        if isinstance(proc_frames, dict):
+            for f in [f for f in proc_frames if 0 < f < now]:
+                del proc_frames[f]
+        per_obj = getattr(sess, "output_dict_per_obj", None)
+        if isinstance(per_obj, dict):
+            for per in per_obj.values():
+                nc = per.get("non_cond_frame_outputs") if isinstance(per, dict) else None
+                if isinstance(nc, dict):
+                    for f in [f for f in nc if f < old]:
+                        del nc[f]
+        tracked = getattr(sess, "frames_tracked_per_obj", None)
+        if isinstance(tracked, dict):
+            for per in tracked.values():
+                if isinstance(per, dict):
+                    for f in [f for f in per if 0 < f < old]:
+                        del per[f]
 
     def apply(self, t, arr, l_low, ab):
         """Frame t of the task: returns (a*b* with the pins' colours, how much the pins decide per pixel 0..1)."""
@@ -368,6 +474,22 @@ class Pins:
         decided = torch.zeros_like(l_low)
         live = [k for k, idx in self.by_key.items() if k in self.sessions and any(self.pins[i]["from"] <= t < self.pins[i]["to"] for i in idx)]
         if not live:
+            return ab, decided
+        if self.single_frame:
+            for k in live:
+                for i in self.by_key[k]:
+                    q = self.pins[i]
+                    if not q["from"] <= t < q["to"]:
+                        continue
+                    mask_np = predict_single_mask(arr, q, self.models_dir, self.dev)
+                    m = torch.from_numpy(mask_np).to(self.dev).view(1, 1, *mask_np.shape)
+                    m = F.interpolate(m, size=(SIZE, SIZE), mode="bilinear", align_corners=False).to(ab.dtype)
+                    if float(m.max()) < 0.5:
+                        continue
+                    self.found[i] += 1
+                    shade = ((l_low + 10) / (self.l[i] + 10)).clamp(0.3, 1.0)
+                    ab = ab * (1 - m) + self.ab[i] * shade * m
+                    decided = torch.maximum(decided, m)
             return ab, decided
         pixels = self._pixels(arr).pixel_values[0]
         for k in live:
@@ -403,10 +525,12 @@ def _frames(ffmpeg, inp, w, h, keys, pins):
 
 
 # ---------------------------------------------------------------- whole file
-def _decode(ffmpeg, inp, w, h):
+def _decode(ffmpeg, inp, w, h, rgb_input=False):
     """Yield the frames of inp as RGB bytes, read on a thread."""
+    vf = "format=rgb24" if rgb_input else \
+        "scale=in_color_matrix=bt709:in_range=tv:flags=accurate_rnd+full_chroma_int,format=rgb24"
     dec = subprocess.Popen([ffmpeg, "-v", "error", "-i", str(inp), "-map", "0:v:0",
-                            "-vf", "scale=in_color_matrix=bt709:in_range=tv:flags=accurate_rnd+full_chroma_int,format=rgb24",
+                            "-vf", vf,
                             "-fps_mode", "passthrough",  # every stored frame exactly once: never duplicate or drop
                             "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     frame_bytes = w * h * 3
@@ -447,14 +571,14 @@ def _check_cancel(cancelled):
         raise Cancelled()
 
 
-def colorize_file(p, inp: Path, out: Path, *, ffmpeg, probe, device, models_dir: Path, progress, cancelled, log: Path):
+def colorize_file(p, inp: Path, out: Path, *, ffmpeg, probe, device, models_dir: Path, progress, cancelled, log: Path, flow_cache=None):
     """Colourise every frame of inp into a lossless RGB FFV1 file. Returns the number of frames written."""
     import torch
 
     model = load(models_dir, p["color_model"], device)
     w, h, n = probe(inp)
     keys = p.get("keys", 0)
-    pins = Pins(p["pins"], keys, models_dir, device) if keys else None
+    pins = Pins(p["pins"], keys, models_dir, device, single_frame=bool(p.get("single_frame"))) if keys else None
     n -= keys  # the pinned frames come first and are not part of the video
     head, tail = p["skip_head"], p["skip_tail"]
     keep_to = n - tail
@@ -469,10 +593,13 @@ def colorize_file(p, inp: Path, out: Path, *, ffmpeg, probe, device, models_dir:
         with torch.inference_mode():
             run = _colorize_flow if mode == "flow" else _colorize_window
             read, written = run(model, p, inp, enc, w, h, n, head, keep_to, ffmpeg=ffmpeg, device=device, pins=pins,
-                                progress=progress, cancelled=cancelled, radius=RADIUS if mode == "window" else 0)
+                                progress=progress, cancelled=cancelled, radius=RADIUS if mode == "window" else 0,
+                                flow_cache=flow_cache, work_dir=out.parent)
         if pins is not None:
             with open(log, "a") as lf2:
                 lf2.write("colour pins: object found in " + ", ".join(f"{f} frames" for f in pins.found) + "\n")
+                for warn in pins.warnings:
+                    lf2.write(f"colour pins warning: {warn}\n")
     finally:
         try:
             enc.stdin.close()
@@ -489,7 +616,7 @@ def colorize_file(p, inp: Path, out: Path, *, ffmpeg, probe, device, models_dir:
     return written
 
 
-def _colorize_window(model, p, inp, enc, w, h, n, head, keep_to, *, ffmpeg, device, pins, progress, cancelled, radius):
+def _colorize_window(model, p, inp, enc, w, h, n, head, keep_to, *, ffmpeg, device, pins, progress, cancelled, radius, flow_cache=None, work_dir=None):
     """Previous method (and COLOR_TEMPORAL=off with radius 0): per-pixel average over +-radius frames."""
     win: collections.deque = collections.deque()  # (source index, Frame): next-radius .. next+radius
     st = {"next": head, "read": 0, "scene": 0, "prev": None}
@@ -526,84 +653,125 @@ def _colorize_window(model, p, inp, enc, w, h, n, head, keep_to, *, ffmpeg, devi
     return st["read"], st["next"] - head
 
 
-def _colorize_flow(model, p, inp, enc, w, h, n, head, keep_to, *, ffmpeg, device, pins, progress, cancelled, radius):
-    """Motion-tracked colour: pass 1 analyses every frame and carries colour forwards along the optical flow;
-    pass 2 carries it backwards and renders. Only small maps are kept per frame (on the CPU)."""
+def _colorize_flow(model, p, inp, enc, w, h, n, head, keep_to, *, ffmpeg, device, pins, progress, cancelled, radius, flow_cache=None, work_dir=None):
+    """Motion-tracked colour: pass 1 analyses every frame and carries colour forwards along optical flow;
+    pass 2 carries it backwards and renders. Reuses shared flows from dust.py when available (saves 1-2x RAFT passes)
+    and spills per-frame ab512 maps to disk when a segment is long to avoid CPU RAM bloat.
+    """
     import torch
     import torch.nn.functional as F
 
-    raft = _raft(device)
+    raft = _raft(device) if flow_cache is None else None
     G = FLOW_SIZE
     down = lambda x: F.interpolate(x, size=(G, G), mode="area")  # noqa: E731
     half = lambda x: x.to("cpu", torch.float16)  # noqa: E731
     full = lambda x: x.to(device, torch.float32)  # noqa: E731
-    ab512, own, own_m, own_a, fwd, fwd_m, f_next, v_next = [], [], [], [], [], [], [], []
+    ab_spill = work_dir / f".ab512_{os.getpid()}_{threading.get_ident()}.f16" if work_dir and n > 120 else None
+    ab_fh = open(ab_spill, "wb") if ab_spill else None
+    ab_bytes = 2 * SIZE * SIZE * 2  # (1,2,512,512) float16
+    ab512 = [] if ab_fh is None else None
+    own, own_m, own_a, fwd, fwd_m, f_next, v_next = [], [], [], [], [], [], []
     prev = None  # (L grid, scene)
     scene, read = 0, 0
     keys = p.get("keys", 0)
 
-    # ---- pass 1: model colour (and colour pins), flow to the previous frame, forward memory
-    for arr in _frames(ffmpeg, inp, w, h, keys, pins):
-        _check_cancel(cancelled)
-        _, l_low, ab = analyse(model, _to_tensor(arr, device), device)
-        alpha = ALPHA
-        if pins is not None:
-            ab, decided = pins.apply(read, arr, l_low, ab)
-            alpha = ALPHA + (1 - ALPHA) * down(decided)  # where a pin decides, its colour is not diluted
-        lg, abg = down(l_low), down(ab)
-        mg = abg.norm(dim=1, keepdim=True)
-        if prev is not None and float((l_low - prev[2]).abs().mean()) > CUT_L:
-            scene += 1
-        acc, acc_m = abg, mg
-        if prev is not None and prev[1] == scene:
-            f_tp, f_pt = flows(raft, lg, prev[0])  # this -> previous, previous -> this
-            v = trust(lg, prev[0], f_tp, f_pt)
-            pa, _ = warp(full(fwd[-1]), f_tp)
-            pm, _ = warp(full(fwd_m[-1]), f_tp)
-            acc, acc_m = carry(abg, mg, pa, pm, v, alpha)
-            f_next[-1] = half(f_pt)  # for the backward pass: previous -> this, and its trust
-            v_next[-1] = half(trust(prev[0], lg, f_pt, f_tp))
-        ab512.append(half(ab))
-        own.append(half(abg))
-        own_m.append(half(mg))
-        own_a.append(half(alpha) if pins is not None else None)
-        fwd.append(half(acc))
-        fwd_m.append(half(acc_m))
-        f_next.append(None)
-        v_next.append(None)
-        prev = (lg, scene, l_low)
-        read += 1
-        progress(min(0.6, 0.6 * read / max(n, 1)))
+    def _get_flow(idx_cur, lg_cur, lg_prev):
+        nonlocal raft
+        cached = flow_cache.pop((idx_cur - 1, idx_cur), None) if flow_cache is not None else None
+        if cached is not None:
+            f_tp_np, f_pt_np = cached
+            return torch.from_numpy(f_tp_np).to(device), torch.from_numpy(f_pt_np).to(device)
+        if raft is None:
+            raft = _raft(device)
+        return flows(raft, lg_cur, lg_prev)
 
-    # ---- backward memory, then the final colour change per frame (a low-detail correction of the model colour)
-    corr = [None] * read
-    back = back_m = None
-    for t in range(read - 1, -1, -1):
-        a, m = full(own[t]), full(own_m[t])
-        if back is not None and f_next[t] is not None:
-            pa, _ = warp(back, full(f_next[t]))
-            pm, _ = warp(back_m, full(f_next[t]))
-            a2, m2 = carry(a, m, pa, pm, full(v_next[t]), ALPHA if own_a[t] is None else full(own_a[t]))
-        else:
-            a2, m2 = a, m
-        back, back_m = a2, m2
-        if head <= t < keep_to:
-            # Both directions count; the shared own guess is counted once more than needed, which is harmless.
-            mean = (full(fwd[t]) + a2) / 2
-            strength = (full(fwd_m[t]) + m2) / 2
-            scale = (strength / mean.norm(dim=1, keepdim=True).clamp(min=1e-3)).clamp(max=3.0)
-            corr[t] = half(mean * scale - a)  # change applied to this frame's model colour
-    fwd = fwd_m = f_next = v_next = own_a = None
+    try:
+        # ---- pass 1: model colour (and colour pins), flow to the previous frame, forward memory
+        for arr in _frames(ffmpeg, inp, w, h, keys, pins):
+            _check_cancel(cancelled)
+            _, l_low, ab = analyse(model, _to_tensor(arr, device), device)
+            alpha = ALPHA
+            if pins is not None:
+                ab, decided = pins.apply(read, arr, l_low, ab)
+                alpha = ALPHA + (1 - ALPHA) * down(decided)  # where a pin decides, its colour is not diluted
+            lg, abg = down(l_low), down(ab)
+            mg = abg.norm(dim=1, keepdim=True)
+            if prev is not None and float((l_low - prev[2]).abs().mean()) > CUT_L:
+                scene += 1
+            acc, acc_m = abg, mg
+            if prev is not None and prev[1] == scene:
+                f_tp, f_pt = _get_flow(read, lg, prev[0])  # this -> previous, previous -> this
+                v = trust(lg, prev[0], f_tp, f_pt)
+                pa, _ = warp(full(fwd[-1]), f_tp)
+                pm, _ = warp(full(fwd_m[-1]), f_tp)
+                acc, acc_m = carry(abg, mg, pa, pm, v, alpha)
+                f_next[-1] = half(f_pt)  # for the backward pass: previous -> this, and its trust
+                v_next[-1] = half(trust(prev[0], lg, f_pt, f_tp))
+            ab_h = half(ab)
+            if ab_fh is not None:
+                ab_fh.write(ab_h.numpy().tobytes())
+            else:
+                ab512.append(ab_h)
+            own.append(half(abg))
+            own_m.append(half(mg))
+            own_a.append(half(alpha) if pins is not None else None)
+            fwd.append(half(acc))
+            fwd_m.append(half(acc_m))
+            f_next.append(None)
+            v_next.append(None)
+            prev = (lg, scene, l_low)
+            read += 1
+            progress(min(0.6, 0.6 * read / max(n, 1)))
+        if ab_fh is not None:
+            ab_fh.close()
+            ab_fh = None
 
-    # ---- pass 2: render each kept frame with its tracked colour
-    written = 0
-    for i, arr in enumerate(_frames(ffmpeg, inp, w, h, keys, None)):
-        _check_cancel(cancelled)
-        if i < head or i >= keep_to:
-            continue
-        x = _to_tensor(arr, device)
-        ab = full(ab512[i]) + F.interpolate(full(corr[i]), size=(SIZE, SIZE), mode="bilinear", align_corners=False)
-        _write(enc, render(Frame(luma(x), None, None, 0), ab, p["color_amount"]))
-        written += 1
-        progress(0.6 + 0.39 * written / max(keep_to - head, 1))
-    return read, written
+        # ---- backward memory, then the final colour change per frame (a low-detail correction of the model colour)
+        corr = [None] * read
+        back = back_m = None
+        for t in range(read - 1, -1, -1):
+            a, m = full(own[t]), full(own_m[t])
+            if back is not None and f_next[t] is not None:
+                pa, _ = warp(back, full(f_next[t]))
+                pm, _ = warp(back_m, full(f_next[t]))
+                a2, m2 = carry(a, m, pa, pm, full(v_next[t]), ALPHA if own_a[t] is None else full(own_a[t]))
+            else:
+                a2, m2 = a, m
+            back, back_m = a2, m2
+            if head <= t < keep_to:
+                # Both directions count; the shared own guess is counted once more than needed, which is harmless.
+                mean = (full(fwd[t]) + a2) / 2
+                strength = (full(fwd_m[t]) + m2) / 2
+                scale = (strength / mean.norm(dim=1, keepdim=True).clamp(min=1e-3)).clamp(max=3.0)
+                corr[t] = half(mean * scale - a)  # change applied to this frame's model colour
+        fwd = fwd_m = f_next = v_next = own_a = None
+
+        # ---- pass 2: render each kept frame with its tracked colour
+        ab_read = open(ab_spill, "rb") if ab_spill else None
+        written = 0
+        try:
+            for i, arr in enumerate(_frames(ffmpeg, inp, w, h, keys, None)):
+                _check_cancel(cancelled)
+                if ab_read is not None:
+                    raw_ab = ab_read.read(ab_bytes)
+                    if i < head or i >= keep_to:
+                        continue
+                    ab_t = torch.from_numpy(np.frombuffer(raw_ab, dtype=np.float16).copy()).view(1, 2, SIZE, SIZE)
+                else:
+                    if i < head or i >= keep_to:
+                        continue
+                    ab_t = ab512[i]
+                x = _to_tensor(arr, device)
+                ab = full(ab_t) + F.interpolate(full(corr[i]), size=(SIZE, SIZE), mode="bilinear", align_corners=False)
+                _write(enc, render(Frame(luma(x), None, None, 0), ab, p["color_amount"]))
+                written += 1
+                progress(0.6 + 0.39 * written / max(keep_to - head, 1))
+        finally:
+            if ab_read is not None:
+                ab_read.close()
+        return read, written
+    finally:
+        if ab_fh is not None:
+            ab_fh.close()
+        if ab_spill is not None:
+            ab_spill.unlink(missing_ok=True)

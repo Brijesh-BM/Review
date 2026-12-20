@@ -3,7 +3,16 @@ const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-const S = { sys: null, presets: null, upload: null, settings: null, jobs: [], preview: null, uploading: null };
+const S = { sys: null, presets: null, upload: null, settings: null, jobs: [], preview: null, uploading: null, uiMode: localStorage.getItem('revive:uiMode') || 'simple', compareMode: 'wipe', shots: null, pinExclude: false, evtSrc: null };
+const PROFILE_SVG = {
+  film: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 4v16M17 4v16M3 10h4M17 10h4M3 14h4M17 14h4"/></svg>',
+  bw: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/></svg>',
+  reel: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="7" r="1.3"/><circle cx="12" cy="17" r="1.3"/><circle cx="7" cy="12" r="1.3"/><circle cx="17" cy="12" r="1.3"/></svg>',
+  tape: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="8" cy="12" r="2"/><circle cx="16" cy="12" r="2"/><path d="M10 12h4"/></svg>',
+  disc: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/></svg>',
+  web: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="5" y="2" width="14" height="20" rx="2"/><path d="M12 18h.01"/></svg>',
+  pen: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>',
+};
 const NUMERIC = ['deblock', 'denoise', 'colorFix', 'grain', 'saturation', 'contrast', 'brightness', 'gamma', 'sharpen', 'shimmer', 'aiStrength', 'faceRestore', 'stabilize', 'chromaShift', 'colorAmount'];
 
 // ---------- helpers ----------
@@ -75,7 +84,7 @@ async function startApp(user) {
   $('.tab[data-view="workers"]').hidden = !admin; // GPU workers are shared; admins manage them
   [S.presets, S.sys] = await Promise.all([api('/api/presets'), api('/api/system')]);
   updatePill();
-  if (!appStarted) { bindStatic(); pollJobs(); appStarted = true; }
+  if (!appStarted) { bindStatic(); connectEvents(); pollJobs(); appStarted = true; }
   const startHash = location.hash; // read before showView tidies the address
   showView('studio');
   $('#workspace').hidden = true;
@@ -89,27 +98,122 @@ async function startApp(user) {
 }
 
 // ---------- accounts ----------
+function connectEvents() {
+  if (!('EventSource' in window) || S.evtSrc) return;
+  try {
+    const es = new EventSource('/api/events');
+    es.addEventListener('job', () => loadJobs());
+    es.onerror = () => { es.close(); S.evtSrc = null; setTimeout(() => { if (S.user) connectEvents(); }, 10_000); };
+    S.evtSrc = es;
+  } catch { /* fallback to polling */ }
+}
+
+/** Animated before/after canvas on the public landing page so visitors immediately see what Revive + Colour Pins do. */
+function initLandingDemo() {
+  const stage = $('#demoStage');
+  const cv = $('#demoCanvas');
+  const div = $('#demoDivider');
+  if (!stage || !cv || stage.dataset.ready) return;
+  stage.dataset.ready = '1';
+  const ctx = cv.getContext('2d');
+  let pos = 0.5;
+  function draw() {
+    const w = cv.width, h = cv.height;
+    // Right ("after") — rich restored sunset street + crisp crimson saree + cobalt car
+    const sky = ctx.createLinearGradient(0, 0, 0, h * 0.62);
+    sky.addColorStop(0, '#1e3a5f'); sky.addColorStop(0.55, '#5b82a6'); sky.addColorStop(1, '#f4b183');
+    ctx.fillStyle = sky; ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = '#334155'; ctx.fillRect(0, h * 0.62, w, h * 0.38);
+    // Warm sunlit buildings
+    ctx.fillStyle = '#d6b48a'; ctx.fillRect(40, h * 0.25, 160, h * 0.37);
+    ctx.fillStyle = '#c49668'; ctx.fillRect(600, h * 0.22, 160, h * 0.40);
+    // Car (pinned cobalt blue)
+    ctx.fillStyle = '#1e4ea8'; ctx.beginPath(); ctx.roundRect(120, h * 0.56, 210, 72, 14); ctx.fill();
+    ctx.fillStyle = '#93c5fd'; ctx.fillRect(150, h * 0.51, 130, 32);
+    ctx.fillStyle = '#111827'; ctx.beginPath(); ctx.arc(170, h * 0.69, 22, 0, 7); ctx.arc(285, h * 0.69, 22, 0, 7); ctx.fill();
+    // Person wearing pinned crimson saree/garment
+    ctx.fillStyle = '#8b1e2d'; ctx.beginPath(); ctx.moveTo(490, h * 0.40); ctx.lineTo(548, h * 0.40); ctx.lineTo(570, h * 0.78); ctx.lineTo(468, h * 0.78); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#d99b72'; ctx.beginPath(); ctx.arc(519, h * 0.34, 24, 0, 7); ctx.fill();
+    ctx.fillStyle = '#1f2937'; ctx.beginPath(); ctx.arc(519, h * 0.32, 23, Math.PI, 0); ctx.fill();
+    // Pin badges on restored side
+    ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2;
+    ctx.fillStyle = '#1e4ea8'; ctx.beginPath(); ctx.arc(225, h * 0.60, 8, 0, 7); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#8b1e2d'; ctx.beginPath(); ctx.arc(519, h * 0.55, 8, 0, 7); ctx.fill(); ctx.stroke();
+
+    // Left ("before") — desaturated B&W + analog grain + soft scan dust
+    ctx.save();
+    ctx.beginPath(); ctx.rect(0, 0, w * pos, h); ctx.clip();
+    const img = ctx.getImageData(0, 0, Math.max(1, Math.floor(w * pos)), h);
+    const d = img.data;
+    for (let i = 0; i < d.length; i += 4) {
+      const y = 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2];
+      const n = (((i * 2654435761) >>> 24) - 128) * 0.14;
+      const g = Math.max(0, Math.min(255, y * 0.88 + 18 + n));
+      d[i] = g; d[i + 1] = g * 0.99; d[i + 2] = g * 0.94;
+    }
+    ctx.putImageData(img, 0, 0);
+    ctx.fillStyle = 'rgba(255,255,255,0.65)';
+    ctx.fillRect(190, 95, 3, 3); ctx.fillRect(88, 220, 4, 2); ctx.fillRect(260, 140, 2, 5);
+    ctx.restore();
+    div.style.left = (pos * 100) + '%';
+    stage.setAttribute('aria-valuenow', String(Math.round(pos * 100)));
+  }
+  const setPos = (clientX) => {
+    const r = stage.getBoundingClientRect();
+    pos = Math.min(1, Math.max(0, (clientX - r.left) / r.width));
+    draw();
+  };
+  let drag = false;
+  stage.addEventListener('pointerdown', (e) => { drag = true; stage.setPointerCapture(e.pointerId); setPos(e.clientX); });
+  stage.addEventListener('pointermove', (e) => { if (drag) setPos(e.clientX); });
+  stage.addEventListener('pointerup', () => (drag = false));
+  stage.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowLeft') { pos = Math.max(0, pos - 0.05); draw(); }
+    if (e.key === 'ArrowRight') { pos = Math.min(1, pos + 0.05); draw(); }
+  });
+  draw();
+}
+
 function showAuth(st) {
   S.user = null;
+  if (S.evtSrc) { S.evtSrc.close(); S.evtSrc = null; }
+  S.signupAllowed = !!st.signupAllowed;
   $('#app').hidden = true;
   $('.tabs').hidden = true;
   $('#enginePill').hidden = true;
   $('#userMenu').hidden = true;
   $('#view-auth').hidden = false;
   const setup = !!st.setup;
-  S.authMode = setup ? 'setup' : 'login';
-  $('#authTitle').textContent = setup ? 'Create the admin account' : 'Sign in';
+  S.authMode = setup ? 'setup' : (S.authMode === 'register' && S.signupAllowed ? 'register' : 'login');
+  updateAuthForm(st);
+  initLandingDemo();
+}
+
+function updateAuthForm(st = {}) {
+  const setup = S.authMode === 'setup';
+  const reg = S.authMode === 'register';
+  $('#authTitle').textContent = setup ? 'Create the admin account' : reg ? 'Create an account' : 'Sign in';
   $('#authHint').textContent = setup
     ? 'First start: this account manages Revive, its users and GPU workers. Existing videos and renders will belong to it.'
-    : st.expired ? 'Your session ended. Please sign in again.' : 'Sign in to restore your videos.';
-  $('#authConfirmWrap').hidden = !setup;
-  $('#authCodeWrap').hidden = !st.codeRequired;
-  $('#authForm').code.required = !!st.codeRequired;
-  if (st.codeRequired) $('#authHint').textContent += ' Enter the one-time setup code shown in the server window or log.';
-  $('#authForm').password.autocomplete = setup ? 'new-password' : 'current-password';
-  $('#authSubmit').textContent = setup ? 'Create account' : 'Sign in';
+    : reg ? 'Pick a username and password to start restoring your videos and photos.'
+      : st.expired ? 'Your session ended. Please sign in again.' : 'Sign in to restore your videos.';
+  $('#authConfirmWrap').hidden = !(setup || reg);
+  $('#authCodeWrap').hidden = !(setup && st.codeRequired);
+  $('#authForm').code.required = !!(setup && st.codeRequired);
+  if (setup && st.codeRequired) $('#authHint').textContent += ' Enter the one-time setup code shown in the server window or log.';
+  $('#authForm').password.autocomplete = (setup || reg) ? 'new-password' : 'current-password';
+  $('#authSubmit').textContent = setup || reg ? 'Create account' : 'Sign in';
   $('#authErr').hidden = true;
-  $('#authForm').username.focus();
+  const sw = $('#authSwitch');
+  if (!setup && S.signupAllowed) {
+    sw.hidden = false;
+    sw.innerHTML = reg
+      ? 'Already have an account? <button type="button" class="link" id="swAuthBtn">Sign in</button>'
+      : 'New here? <button type="button" class="link" id="swAuthBtn">Create an account</button>';
+    $('#swAuthBtn').onclick = () => { S.authMode = reg ? 'login' : 'register'; updateAuthForm(st); };
+  } else {
+    sw.hidden = true;
+  }
 }
 
 let authBound = false;
@@ -121,7 +225,7 @@ function bindAuth() {
     const f = e.target;
     const err = $('#authErr');
     err.hidden = true;
-    if (S.authMode === 'setup' && f.password.value !== f.confirm.value) {
+    if ((S.authMode === 'setup' || S.authMode === 'register') && f.password.value !== f.confirm.value) {
       err.textContent = 'The two passwords do not match.';
       err.hidden = false;
       return;
@@ -129,7 +233,8 @@ function bindAuth() {
     const btn = $('#authSubmit');
     btn.disabled = true;
     try {
-      const r = await api(S.authMode === 'setup' ? '/api/auth/setup' : '/api/auth/login', {
+      const endpoint = S.authMode === 'setup' ? '/api/auth/setup' : S.authMode === 'register' ? '/api/auth/register' : '/api/auth/login';
+      const r = await api(endpoint, {
         method: 'POST', body: { username: f.username.value, password: f.password.value, code: f.code.value },
       });
       f.reset();
@@ -152,6 +257,14 @@ function bindAuth() {
       alertsDialog();
     } else if (b.dataset.menu === 'users') {
       showView('users');
+    } else if (b.dataset.menu === 'deleteAccount') {
+      const pw = await deleteAccountDialog();
+      if (!pw) return;
+      try {
+        await api('/api/me', { method: 'DELETE', body: { password: pw } });
+        toast('Account and files deleted.');
+        showAuth({ setup: false, signupAllowed: S.signupAllowed });
+      } catch (ex) { toast(ex.message, true); }
     } else {
       const v = await passwordDialog('Change your password', true);
       if (!v) return;
@@ -171,6 +284,23 @@ function bindAuth() {
       loadUsers();
     } catch (ex) { toast(ex.message, true); }
   };
+}
+
+function deleteAccountDialog() {
+  return new Promise((resolve) => {
+    const d = document.createElement('dialog');
+    d.className = 'card dlg';
+    d.innerHTML = `<form method="dialog" class="authcard" style="padding:0;width:min(380px,82vw)">
+      <h2 style="margin-top:0;color:var(--bad)">Delete your account</h2>
+      <p class="muted small">This permanently deletes your account, uploaded videos, photos, and renders.</p>
+      <label>Confirm password <input name="password" type="password" required minlength="8"></label>
+      <div class="row gap" style="margin-top:16px"><button class="btn ghost" value="cancel" formnovalidate>Cancel</button><button class="btn danger" value="ok">Delete forever</button></div>
+    </form>`;
+    document.body.appendChild(d);
+    const f = $('form', d);
+    d.onclose = () => { resolve(d.returnValue === 'ok' ? f.password.value : null); d.remove(); };
+    d.showModal();
+  });
 }
 
 /** Small modal for a new password (optionally asking for the current one). Resolves null on cancel. */
@@ -221,7 +351,7 @@ async function loadUsers() {
     const name = $('h3', el).firstChild.textContent;
     try {
       if (b.dataset.uact === 'delete') {
-        if (!confirm(`Remove ${name}? They are signed out at once. Their videos and renders stay (admins can still see them).`)) return;
+        if (!(await ReviveUI.confirm(`Remove ${name}? They are signed out at once. Their videos and renders stay (admins can still see them unless STRICT_PRIVACY=1).`, { title: 'Remove user', okText: 'Remove', danger: true }))) return;
         await api(`/api/users/${el.dataset.id}`, { method: 'DELETE' });
         toast(`${name} removed.`);
       } else {
@@ -298,7 +428,7 @@ async function loadWorkers(list) {
   $$('#workers .worker').forEach((el) => $$('[data-wact]', el).forEach((b) => (b.onclick = async () => {
     try {
       if (b.dataset.wact === 'remove') {
-        if (!confirm('Remove this GPU worker from Revive? (The worker machine itself is not touched.)')) return;
+        if (!(await ReviveUI.confirm('Remove this GPU worker from Revive? (The worker machine itself is not touched.)', { title: 'Remove worker', okText: 'Remove', danger: true }))) return;
         await api(`/api/workers/${el.dataset.id}`, { method: 'DELETE' });
       } else {
         b.disabled = true;
@@ -342,9 +472,41 @@ function bindStatic() {
   $('#backBtn').onclick = () => { $('#workspace').hidden = true; $('#intro').hidden = false; history.replaceState(null, '', '/'); refreshRecent(); };
   $('#previewBtn').onclick = renderPreview;
   $('#randomBtn').onclick = () => { $('#timeRange').value = (5 + Math.random() * 90).toFixed(1); updateTime(); renderPreview(); };
-  $('#timeRange').oninput = updateTime;
-  $('#sampleBtn').onclick = () => submitJob(true);
-  $('#renderBtn').onclick = () => submitJob(false);
+  $('#timeRange').oninput = () => { updateTime(); updateFilmstripPlayhead(); };
+  $('#filmstripWrap').onclick = (e) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    const pct = Math.min(100, Math.max(0, ((e.clientX - r.left) / r.width) * 100));
+    $('#timeRange').value = pct.toFixed(1);
+    updateTime();
+    updateFilmstripPlayhead();
+  };
+  $('#trimEnable').onchange = () => { updateTrimUI(); updateEstimates(); };
+  $('#trimStart').oninput = () => { updateTrimUI(); updateEstimates(); };
+  $('#trimDur').oninput = () => { updateTrimUI(); updateEstimates(); };
+  $('#trimUsePlayhead').onclick = () => {
+    if (!S.upload) return;
+    $('#trimEnable').checked = true;
+    $('#trimStart').value = Math.floor((Number($('#timeRange').value) / 100) * S.upload.info.duration);
+    updateTrimUI();
+    updateEstimates();
+  };
+  $$('#uiModeSeg button').forEach((b) => (b.onclick = () => {
+    S.uiMode = b.dataset.mode;
+    localStorage.setItem('revive:uiMode', S.uiMode);
+    applyUiMode();
+  }));
+  $$('#compareModeSeg button').forEach((b) => (b.onclick = () => {
+    S.compareMode = b.dataset.cm;
+    $$('#compareModeSeg button').forEach((x) => x.classList.toggle('active', x === b));
+    const c = $('#compare');
+    c.classList.toggle('sbs', S.compareMode === 'sbs');
+    c.classList.toggle('flicker', S.compareMode === 'flicker');
+    c.classList.remove('show-before');
+    $('#flickerToggleBtn').hidden = S.compareMode !== 'flicker';
+  }));
+  $('#flickerToggleBtn').onclick = () => $('#compare').classList.toggle('show-before');
+  $('#sampleBtn').onclick = () => submitJob('sample');
+  $('#renderBtn').onclick = () => submitJob($('#trimEnable').checked ? 'clip' : 'full');
   $('#zoomBtn').onclick = () => { const v = $('#viewer'); v.classList.toggle('zoom'); $('#zoomBtn').textContent = v.classList.contains('zoom') ? 'Fit to width' : 'Zoom 100%'; };
   bindCompare();
   bindControls();
@@ -361,10 +523,11 @@ async function startUpload(file) {
   card.hidden = false;
   $('#upName').textContent = file.name;
   $('#upDetail').textContent = 'Preparing…';
-  const key = `revive4k:${file.name}:${file.size}:${file.lastModified}`;
+  const key = `revive:${file.name}:${file.size}:${file.lastModified}`;
+  const legacyKey = `revive4k:${file.name}:${file.size}:${file.lastModified}`;
   try {
     let status = null;
-    const known = localStorage.getItem(key);
+    const known = localStorage.getItem(key) || localStorage.getItem(legacyKey);
     if (known) status = await api(`/api/uploads/${known}`).catch(() => null);
     if (!status) {
       status = await api('/api/uploads', { method: 'POST', body: { name: file.name, size: file.size } });
@@ -410,7 +573,13 @@ async function startUpload(file) {
     $('#upDetail').innerHTML = '<span class="spinner"></span>Scanning the video: format, interlacing, borders…';
     $('#upPct').textContent = '100%';
     $('#upBar').style.width = '100%';
-    const done = await api(`/api/uploads/${status.id}/complete`, { method: 'POST' });
+    let done = await api(`/api/uploads/${status.id}/complete`, { method: 'POST' });
+    // Async analysis: poll cleanly so Cloudflare 100s timeouts never interrupt large movies.
+    while (!done.complete && !done.error) {
+      await new Promise((r) => setTimeout(r, 1200));
+      done = await api(`/api/uploads/${status.id}`);
+    }
+    if (done.error) throw new Error(done.error);
     card.hidden = true;
     openUpload(done);
   } catch (e) {
@@ -434,14 +603,16 @@ async function refreshRecent() {
       <button class="x" data-del="${u.id}" title="Delete this video from the server">✕</button>
     </div>`).join('');
   $$('#recent .vid').forEach((el) => {
+    const open = async () => openUpload(await api(`/api/uploads/${el.dataset.id}`));
+    el.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } };
     el.onclick = async (e) => {
       if (e.target.dataset.del) {
         e.stopPropagation();
-        if (!confirm('Delete this uploaded video from the server? Rendered outputs stay in the queue.')) return;
+        if (!(await ReviveUI.confirm('Delete this uploaded video from the server? Rendered outputs stay in the queue.', { title: 'Delete video', okText: 'Delete', danger: true }))) return;
         try { await api(`/api/uploads/${e.target.dataset.del}`, { method: 'DELETE' }); refreshRecent(); } catch (err) { toast(err.message, true); }
         return;
       }
-      openUpload(await api(`/api/uploads/${el.dataset.id}`));
+      open();
     };
   });
 }
@@ -464,11 +635,61 @@ function openUpload(u) {
   $('#placeholder').hidden = false;
   $('#previewMeta').hidden = true;
   $('#timeRange').value = 20;
+  $('#trimEnable').checked = false;
+  $('#trimStart').value = 0;
+  $('#trimDur').value = Math.min(60, Math.max(10, Math.floor(u.info.duration)));
+  $('#trimStart').max = Math.max(0, Math.floor(u.info.duration - 1));
+  $('#trimDur').max = Math.max(1, Math.floor(u.info.duration));
+  $('#trimRow').hidden = false;
+  S.shots = null;
+  $('#filmstripWrap').hidden = false;
+  $('#filmstripImg').src = `/api/uploads/${u.id}/filmstrip`;
+  api(`/api/uploads/${u.id}/shots`).then((sh) => { S.shots = sh; renderFilmstripMarkers(); }).catch(() => {});
   updateTime();
+  updateTrimUI();
+  applyUiMode();
   renderSource();
   renderChoices();
   syncControls();
   window.scrollTo({ top: 0 });
+}
+
+function applyUiMode() {
+  const pro = S.uiMode === 'pro';
+  $$('#uiModeSeg button').forEach((b) => b.classList.toggle('active', b.dataset.mode === S.uiMode));
+  $$('.pro-only').forEach((el) => {
+    el.hidden = !pro;
+    if (pro && el.id === 'cleanupGroup') el.open = true;
+  });
+}
+
+function updateFilmstripPlayhead() {
+  const pct = Number($('#timeRange').value) || 0;
+  $('#filmstripHead').style.left = pct + '%';
+}
+
+function renderFilmstripMarkers() {
+  const box = $('#filmstripOverlay');
+  if (!box || !S.upload) return;
+  const dur = Math.max(1, S.upload.info.duration);
+  let html = '';
+  if ($('#trimEnable').checked) {
+    const st = Math.max(0, Number($('#trimStart').value) || 0);
+    const d = Math.max(1, Number($('#trimDur').value) || 1);
+    html += `<div class="filmstrip-trim" style="left:${(st / dur) * 100}%;width:${Math.min(100, (d / dur) * 100)}%"></div>`;
+  }
+  for (const c of (S.shots?.cuts || [])) html += `<div class="filmstrip-cut" style="left:${(c / dur) * 100}%"></div>`;
+  for (const p of (S.settings?.colorPins || [])) html += `<div class="filmstrip-pin" style="left:${(p.t / dur) * 100}%;background:${esc(p.color)}"></div>`;
+  box.innerHTML = html;
+}
+
+function updateTrimUI() {
+  const on = $('#trimEnable').checked;
+  const st = Math.max(0, Number($('#trimStart').value) || 0);
+  const d = Math.max(1, Number($('#trimDur').value) || 1);
+  $('#trimSummary').textContent = on ? `Will render ${fmtClock(st)} – ${fmtClock(Math.min(S.upload.info.duration, st + d))}` : '';
+  $('#renderBtn').textContent = on ? `Restore ${fmtDuration(d)} clip` : 'Restore full video';
+  renderFilmstripMarkers();
 }
 
 function renderSource() {
@@ -481,9 +702,13 @@ function renderSource() {
       ? 'Will be colourised automatically on the GPU worker, then upscaled.'
       : 'Can be colourised once a GPU worker with colourisation is online.']);
   }
+  if (analysis.telecine) findings.push(['IVTC', '3:2 pulldown (telecine) suspected', 'Auto inverse telecine can restore true 23.976 fps film cadence.']);
+  if (info.vfr) findings.push(['VFR', 'Variable frame rate detected', 'Converted to constant frame rate for frame-exact segments.']);
+  if (info.isHdr) findings.push(['HDR', 'HDR / BT.2020 source detected', 'Tone-mapped cleanly to SDR BT.709 before AI restoration.']);
+  if (info.rotation) findings.push(['ROT', `Rotation tag (${info.rotation}°)`, 'Display orientation applied automatically.']);
   findings.push(analysis.interlaced
-    ? ['〰️', 'Interlaced video detected', 'Comb lines will be removed (deinterlace).']
-    : ['✓', 'Progressive video', 'No interlacing found.']);
+    ? ['INT', 'Interlaced video detected', 'Comb lines will be removed (deinterlace).']
+    : ['OK', 'Progressive video', 'No interlacing found.']);
   if (analysis.crop) findings.push(['▭', 'Black borders found', `Can crop to ${analysis.crop.w}×${analysis.crop.h}.`]);
   if (info.sar && Math.abs(info.sar - 1) > 0.01) findings.push(['⇔', 'Non-square pixels', `Will be corrected to a true ${darName} picture.`]);
   if (info.height <= 576) findings.push(['🎨', 'SD colour standard (BT.601)', 'Converted to BT.709 for 4K.']);
@@ -519,9 +744,9 @@ function renderChoices() {
   $('#profiles').innerHTML = Object.entries(P.profiles).map(([k, p]) => `
     <button class="profile" data-profile="${k}">
       ${k === rec ? '<span class="badge rec">Suggested</span>' : ''}
-      <div class="ico">${p.icon}</div><b>${esc(p.label)}</b><span>${esc(p.desc)}</span>
+      <div class="ico">${PROFILE_SVG[p.icon] || ''}</div><b>${esc(p.label)}</b><span>${esc(p.desc)}</span>
     </button>`).join('') + `
-    <button class="profile" data-profile="custom"><div class="ico">⚙️</div><b>Custom</b><span>Your own mix of the settings below.</span></button>`;
+    <button class="profile" data-profile="custom"><div class="ico">${PROFILE_SVG.film}</div><b>Custom</b><span>Your own mix of the settings below.</span></button>`;
   $$('#profiles .profile').forEach((b) => (b.onclick = () => applyProfile(b.dataset.profile)));
 
   $('#targets').innerHTML = Object.entries(P.targets).map(([k, t]) => `
@@ -631,8 +856,22 @@ function syncControls() {
   $$('input[type=checkbox][data-k]').forEach((c) => { c.checked = !!s[c.dataset.k]; });
   const fmt = { saturation: (v) => Math.round(v * 100) + '%', contrast: (v) => Math.round(v * 100) + '%', gamma: (v) => v.toFixed(2), brightness: (v) => (v > 0 ? '+' : '') + Math.round(v * 100), sharpen: (v) => Math.round(v * 100) + '%', aiStrength: (v) => Math.round(v * 100) + '%', colorAmount: (v) => Math.round(v * 100) + '%', chromaShift: (v) => (v === 0 ? 'off' : (v > 0 ? '→ ' : '← ') + Math.abs(v) + ' px') };
   $$('output[data-o]').forEach((o) => (o.textContent = fmt[o.dataset.o](s[o.dataset.o])));
+  applyLiveCssPreview();
   updateGeo();
   updateEstimates();
+}
+
+/** Instant zero-cost client-side preview for tone tweaks before re-rendering on GPU. */
+function applyLiveCssPreview() {
+  const img = $('#imgAfter');
+  if (!img || !S.settings || !S.preview) return;
+  const s = S.settings;
+  const br = 1 + (s.brightness || 0) * 1.4;
+  const ct = s.contrast || 1;
+  const sat = s.saturation || 1;
+  img.style.filter = (Math.abs(br - 1) > 0.001 || Math.abs(ct - 1) > 0.001 || Math.abs(sat - 1) > 0.001)
+    ? `brightness(${br.toFixed(3)}) contrast(${ct.toFixed(3)}) saturate(${sat.toFixed(3)})`
+    : '';
 }
 
 function geometry() {
@@ -697,6 +936,8 @@ async function renderPreview(exactTime) {
     $('#tagAfter').textContent = { remote: 'Revive · GPU worker', ai: 'Revive · AI' }[p.engine] || 'Revive · Classic';
     $('#previewInfo').textContent = `${p.width}×${p.height} at ${fmtClock(p.time)} · rendered in ${(p.ms / 1000).toFixed(1)}s · left: plain resize, right: restored`;
     $('#openAfter').href = p.after;
+    $('#pinMaskImg').hidden = true;
+    applyLiveCssPreview();
     renderPins();
   } catch (e) {
     toast(e.message, true);
@@ -713,47 +954,85 @@ function bindCompare() {
   const c = $('#compare');
   let drag = false;
   let pinStart = null;
+  const setPosPct = (pct) => {
+    const clamped = Math.min(100, Math.max(0, pct));
+    c.style.setProperty('--pos', clamped + '%');
+    c.setAttribute('aria-valuenow', String(Math.round(clamped)));
+  };
   const move = (e) => {
     const r = c.getBoundingClientRect();
-    const x = Math.min(Math.max(0, e.clientX - r.left), r.width);
-    c.style.setProperty('--pos', (x / r.width) * 100 + '%');
+    setPosPct(((e.clientX - r.left) / r.width) * 100);
   };
   const frac = (e) => {
     const r = c.getBoundingClientRect();
     return { x: Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), y: Math.min(1, Math.max(0, (e.clientY - r.top) / r.height)) };
   };
+  c.addEventListener('keydown', (e) => {
+    const cur = parseFloat(c.getAttribute('aria-valuenow') || '50');
+    if (e.key === 'ArrowLeft') setPosPct(cur - 5);
+    if (e.key === 'ArrowRight') setPosPct(cur + 5);
+  });
   c.addEventListener('pointerdown', (e) => {
     c.setPointerCapture(e.pointerId);
+    if (S.pinMode && S.pinExclude && S.pinDraft) {
+      const pt = frac(e);
+      S.pinDraft.neg = [...(S.pinDraft.neg || []), [pt.x, pt.y]];
+      requestMaskPreview(S.pinDraft);
+      toast('Exclusion point added. Click Pin a colour again or pick its colour when ready.');
+      return;
+    }
     if (S.pinMode) { pinStart = frac(e); drawPinDraft(pinStart, pinStart); return; }
+    if (S.compareMode !== 'wipe') return;
     drag = true;
     move(e);
   });
   c.addEventListener('pointermove', (e) => {
-    if (S.pinMode && pinStart) return drawPinDraft(pinStart, frac(e));
+    if (S.pinMode && !S.pinExclude && pinStart) return drawPinDraft(pinStart, frac(e));
     if (drag) move(e);
   });
   c.addEventListener('pointerup', (e) => {
     drag = false;
-    if (!(S.pinMode && pinStart)) return;
+    if (!(S.pinMode && !S.pinExclude && pinStart)) return;
     const a = pinStart;
     const b = frac(e);
     pinStart = null;
-    // A drag makes a box (exactly this object); a click makes a point.
     const box = Math.abs(b.x - a.x) > 0.01 && Math.abs(b.y - a.y) > 0.01;
     S.pinDraft = box ? { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), x2: Math.max(a.x, b.x), y2: Math.max(a.y, b.y) } : { x: a.x, y: a.y };
-    showPinMenu(e.clientX, e.clientY); // a named colour from earlier shots, or a new one
-  });
-  $('#pinColor').addEventListener('change', () => {
-    const name = (prompt('Name this colour so you can reuse it in other shots (e.g. Hero\'s shirt). Leave empty for none:', '') || '').trim();
-    addPin($('#pinColor').value, name);
+    requestMaskPreview(S.pinDraft);
+    showPinMenu(e.clientX, e.clientY);
   });
   document.addEventListener('pointerdown', (e) => { if (!e.target.closest('#pinMenu')) $('#pinMenu').hidden = true; });
   $('#pinBtn').onclick = () => {
     S.pinMode = !S.pinMode;
+    S.pinExclude = false;
     S.pinDraft = null;
+    $('#pinMaskImg').hidden = true;
     if (S.pinMode) toast('Click the object in the preview, or drag a box around it (best for clothes).');
     renderPins();
   };
+  $('#pinExcludeBtn').onclick = () => {
+    S.pinExclude = !S.pinExclude;
+    toast(S.pinExclude ? 'Click areas to exclude from the mask.' : 'Back to normal pin selection.');
+    renderPins();
+  };
+  $('#pinPreviewBtn').onclick = () => S.preview && renderPreview(S.preview.time);
+}
+
+async function requestMaskPreview(draft) {
+  if (!S.preview || !S.sys?.remote?.maskPreview) return;
+  try {
+    const r = await fetch('/api/pins/mask', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ previewUrl: S.preview.before, prompt: draft }),
+    });
+    if (!r.ok) return;
+    const blob = await r.blob();
+    const img = $('#pinMaskImg');
+    if (img.dataset.url) URL.revokeObjectURL(img.dataset.url);
+    img.dataset.url = URL.createObjectURL(blob);
+    img.src = img.dataset.url;
+    img.hidden = false;
+  } catch { /* optional preview */ }
 }
 
 // ---------- colour pins ----------
@@ -769,9 +1048,16 @@ function pinNames() {
   return m;
 }
 
+async function promptNewPin() {
+  const picked = await ReviveUI.promptColor('Pick true colour for this object', { initial: $('#pinColor').value || '#2a4d9b', allowName: true });
+  if (!picked) return;
+  $('#pinColor').value = picked.color;
+  addPin(picked.color, picked.name);
+}
+
 function showPinMenu(x, y) {
   const names = pinNames();
-  if (!names.size) return $('#pinColor').click(); // nothing to reuse yet: straight to the colour picker
+  if (!names.size) return promptNewPin();
   const menu = $('#pinMenu');
   menu.innerHTML = [...names].map(([n, c]) => `<button data-name="${esc(n)}"><i style="background:${esc(c)}"></i>${esc(n)}</button>`).join('') +
     '<button data-new="1"><i class="new">+</i>New colour…</button>';
@@ -779,7 +1065,7 @@ function showPinMenu(x, y) {
   menu.hidden = false;
   $$('button', menu).forEach((b) => (b.onclick = () => {
     menu.hidden = true;
-    if (b.dataset.new) return $('#pinColor').click();
+    if (b.dataset.new) return promptNewPin();
     addPin(names.get(b.dataset.name), b.dataset.name);
   }));
 }
@@ -790,13 +1076,14 @@ async function addPin(color, name = '') {
   if (!draft || !S.preview) return;
   try {
     const shot = await api('/api/shot', { method: 'POST', body: { uploadId: S.upload.id, time: S.preview.time } });
-    // A name already in use keeps its colour: the same object looks the same in every shot.
     const named = name && pinNames().get(name);
     S.settings.colorPins = [...(S.settings.colorPins || []), { t: shot.t, ...draft, color: named || color, from: shot.from, to: shot.to, ...(name ? { name } : {}) }];
     S.pinMode = false;
+    S.pinExclude = false;
+    $('#pinMaskImg').hidden = true;
     renderPins();
-    toast(`Pinned for this shot (${fmtClock(shot.from)} – ${fmtClock(shot.to)}). Rendering the preview…`);
-    renderPreview(S.preview.time);
+    renderFilmstripMarkers();
+    toast(`Pinned for shot ${fmtClock(shot.from)} – ${fmtClock(shot.to)}. Add more pins, or click "Preview with pins".`);
   } catch (e) {
     toast(e.message, true);
   }
@@ -806,8 +1093,11 @@ function renderPins() {
   const pins = (S.settings && S.settings.colorPins) || [];
   const t = S.preview ? S.preview.time : null;
   const btn = $('#pinBtn');
-  btn.textContent = S.pinMode ? 'Cancel' : '📍 Pin a colour';
+  btn.textContent = S.pinMode ? 'Cancel' : 'Pin a colour';
   btn.disabled = !S.preview;
+  $('#pinExcludeBtn').hidden = !(S.pinMode && S.pinDraft && S.sys?.remote?.maskPreview);
+  $('#pinExcludeBtn').textContent = S.pinExclude ? 'Done excluding' : 'Exclude area';
+  $('#pinPreviewBtn').hidden = !(S.preview && pins.length);
   $('#compare').classList.toggle('pinning', !!S.pinMode);
   const noWorker = !S.sys.remote.colorPins;
   $('#pinNote').textContent = noWorker && pins.length ? '· no online worker supports pins (needs SAM 2: update it)' : !S.preview ? '· render a preview first' : '';
@@ -837,13 +1127,15 @@ function renderPins() {
 }
 
 // ---------- jobs ----------
-async function submitJob(sample) {
+async function submitJob(mode) {
+  const sample = mode === 'sample' || mode === true;
+  const clip = mode === 'clip';
   const btn = sample ? $('#sampleBtn') : $('#renderBtn');
   const info = S.upload.info;
-  if (!sample) {
+  if (!sample && !clip) {
     const g = geometry();
     const msg = `Restore the full video (${fmtClock(info.duration)}) to ${g.W}×${g.H}?\n\nThe job runs in the background and can be paused and resumed. Long movies can take many hours on a single GPU.`;
-    if (!confirm(msg)) return;
+    if (!(await ReviveUI.confirm(msg, { title: 'Start full restore', okText: 'Start restore' }))) return;
   }
   btn.disabled = true;
   try {
@@ -851,9 +1143,13 @@ async function submitJob(sample) {
     if (sample) {
       const start = Math.min((Number($('#timeRange').value) / 100) * info.duration, Math.max(0, info.duration - 20));
       body.range = { start, duration: 20 };
+    } else if (clip) {
+      const start = Math.max(0, Number($('#trimStart').value) || 0);
+      const duration = Math.max(1, Number($('#trimDur').value) || 60);
+      body.range = { start, duration };
     }
     await api('/api/jobs', { method: 'POST', body });
-    toast(sample ? 'Test clip queued. Watch it in the Render queue.' : 'Full restoration queued.');
+    toast(sample ? 'Test clip queued. Watch it in the Render queue.' : clip ? 'Trimmed clip queued.' : 'Full restoration queued.');
     await loadJobs();
     showView('queue');
   } catch (e) {
@@ -1023,13 +1319,14 @@ function jobHtml(j) {
   if (['paused', 'error'].includes(j.status)) a.push(`<button class="btn" data-act="resume">${j.status === 'error' ? 'Retry' : 'Resume'}</button>`);
   if (j.status === 'done') {
     a.push(`<a class="btn primary" href="/api/jobs/${j.id}/download">Download</a>`);
+    a.push(`<a class="btn ghost" href="/api/jobs/${j.id}/wipe" title="Download an animated before/after wipe MP4 for social sharing">Export wipe reel</a>`);
     const px = j.proxy && j.proxy.status;
-    if (px === 'ready') a.push(`${j.proxy.before ? '<button class="btn" data-act="compare">Compare before / after</button>' : ''}<button class="btn" data-act="play">▶ Play</button>`);
+    if (px === 'ready') a.push(`${j.proxy.before ? '<button class="btn" data-act="compare">Compare before / after</button>' : ''}<button class="btn" data-act="play">Play</button>`);
     else if (px === 'making') a.push('<button class="btn" disabled><span class="spinner"></span>Preparing player…</button>');
     else a.push(`<button class="btn" data-act="proxy" title="Makes a light H.264 copy that plays in any browser">${px === 'failed' ? 'Retry browser player' : 'Prepare browser player'}</button>`);
   }
   if (!['done', 'cancelled'].includes(j.status)) a.push('<button class="btn ghost danger" data-act="cancel">Cancel</button>');
-  if (['done', 'cancelled', 'error', 'paused'].includes(j.status) && j.status !== 'processing') a.push('<button class="btn ghost" data-act="delete">Delete</button>');
+  if (['done', 'cancelled', 'error', 'paused'].includes(j.status)) a.push('<button class="btn ghost" data-act="delete">Delete</button>');
   return `
     <div class="job-top">
       <div>
@@ -1150,8 +1447,8 @@ function bindJob(el, j) {
     const act = b.dataset.act;
     try {
       if (act === 'play' || act === 'compare') return openPlayer(el, j, act === 'compare');
-      if (act === 'cancel' && !confirm('Cancel this job? Rendered segments will be discarded.')) return;
-      if (act === 'delete' && !confirm('Delete this job and its output file?')) return;
+      if (act === 'cancel' && !(await ReviveUI.confirm('Cancel this job? Rendered segments will be discarded.', { title: 'Cancel job', okText: 'Cancel job', danger: true }))) return;
+      if (act === 'delete' && !(await ReviveUI.confirm('Delete this job and its output file?', { title: 'Delete job', okText: 'Delete', danger: true }))) return;
       if (act === 'delete') await api(`/api/jobs/${j.id}`, { method: 'DELETE' });
       else await api(`/api/jobs/${j.id}/${act}`, { method: 'POST' });
       await loadJobs();

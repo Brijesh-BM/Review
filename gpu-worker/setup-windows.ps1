@@ -24,7 +24,11 @@ if ($SeedVR2) {
   Write-Host "SeedVR2 installed. Start the worker with:  `$env:SEEDVR2_DIR='$PSScriptRoot\seedvr2'"
 }
 
-if (-not $env:WORKER_TOKEN) { $t = -join ((48..57) + (97..122) | Get-Random -Count 32 | ForEach-Object { [char]$_ }) } else { $t = $env:WORKER_TOKEN }
+if (-not $env:WORKER_TOKEN) {
+  $bytes = New-Object byte[] 24
+  [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+  $t = ([System.BitConverter]::ToString($bytes)).Replace('-', '').ToLower()
+} else { $t = $env:WORKER_TOKEN }
 Set-Content -Path start-worker.bat -Encoding ascii -Value @"
 @echo off
 cd /d "%~dp0"

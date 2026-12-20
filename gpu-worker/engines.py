@@ -31,7 +31,11 @@ SEEDVR2_DIR = os.environ.get("SEEDVR2_DIR", "")
 SEEDVR2_PYTHON = os.environ.get("SEEDVR2_PYTHON", sys.executable)
 SEEDVR2_BATCH = int(os.environ.get("SEEDVR2_BATCH", "5"))  # must be 4n+1; bigger = steadier, more VRAM
 SEEDVR2_MAX_SHORT = int(os.environ.get("SEEDVR2_MAX_SHORT", "2160"))
+SEEDVR2_CHUNK_SIZE = int(os.environ.get("SEEDVR2_CHUNK_SIZE", "0"))  # 0 = let CLI decide
+SEEDVR2_OVERLAP = int(os.environ.get("SEEDVR2_OVERLAP", "3"))
 SEEDVR2_EXTRA = os.environ.get("SEEDVR2_EXTRA_ARGS", "")  # e.g. "--blocks_to_swap 16 --dit_offload_device cpu --vae_decode_tiled"
+SEEDVR2_PERSISTENT = os.environ.get("SEEDVR2_PERSISTENT", "1") != "0"
+FACE_HALF = os.environ.get("FACE_HALF", "1") != "0"
 
 # Models downloaded automatically on first use. Drop any other .pth/.safetensors into models/ to add it.
 KNOWN_MODELS = {
@@ -208,9 +212,24 @@ def validate(p: dict) -> dict:
                 if not (0 <= x2 <= 1 and 0 <= y2 <= 1):
                     raise ValueError("bad pin")
                 pin.update(x2=x2, y2=y2)
+            # Optional negative points (exclude background/skin areas)
+            neg_raw = q.get("neg")
+            if isinstance(neg_raw, list):
+                neg = []
+                for pt in neg_raw[:20]:
+                    if isinstance(pt, (list, tuple)) and len(pt) == 2:
+                        nx, ny = float(pt[0]), float(pt[1])
+                        if 0 <= nx <= 1 and 0 <= ny <= 1:
+                            neg.append([nx, ny])
+                if neg:
+                    pin["neg"] = neg
+            # Cross-segment tracking metadata: offset (in frames) from key frame to segment frame 0.
+            # 0 or absent means adjacent (normal temporal tracking); large offsets trigger appearance matching/warning.
+            if q.get("key_offset") is not None:
+                pin["key_offset"] = int(q["key_offset"])
             pins.append(pin)
     return {
-        "keys": keys, "pins": pins, "dust": dust_on,
+        "keys": keys, "pins": pins, "dust": dust_on, "single_frame": bool(p.get("single_frame")),
         "colorize": color, "color_model": color_model,
         "color_amount": num("color_amount", 0.3, 1.5, 1.0),
         # context frames around a segment: they steady the colour / give dust repair its neighbours at the
@@ -233,6 +252,16 @@ def probe(path: Path):
                           "stream=width,height,nb_read_packets", "-of", "csv=p=0", str(path)],
                          capture_output=True, text=True, check=True).stdout.strip().split(",")
     return int(out[0]), int(out[1]), int(out[2])
+
+
+def probe_pix_fmt(path: Path) -> str:
+    return subprocess.run([FFPROBE, "-v", "error", "-select_streams", "v:0", "-show_entries",
+                           "stream=pix_fmt", "-of", "csv=p=0", str(path)],
+                          capture_output=True, text=True).stdout.strip()
+
+
+def is_rgb_pix_fmt(fmt: str) -> bool:
+    return bool(re.match(r"^(gbr|rgb|bgr|argb|abgr|rgba|bgra)", (fmt or "").lower()))
 
 
 def encoder_for(p):
@@ -335,6 +364,11 @@ def _face_tools(scale: int):
     if _face["model"] is None:
         desc = ModelLoader(device=dev).load_from_file(str(ensure_model_file(FACE_MODEL_ID)))
         desc.eval()
+        if FACE_HALF and dev.type == "cuda" and getattr(desc, "supports_half", False):
+            try:
+                desc.half()
+            except Exception:
+                pass
         _face["model"] = desc.model
     if _face["helper"] is None or _face["scale"] != scale:
         # Faces are found on the original frame and pasted onto the AI-upscaled frame (x scale).
@@ -350,6 +384,7 @@ def restore_faces(orig_rgb: np.ndarray, up_rgb: np.ndarray, scale: int, weight: 
     import torch
 
     model, helper = _face_tools(scale)
+    dtype = next(model.parameters()).dtype
     helper.clean_all()
     helper.read_image(np.ascontiguousarray(orig_rgb[:, :, ::-1]))  # facexlib works in BGR
     if helper.get_face_landmarks_5(only_center_face=False, eye_dist_threshold=5) == 0:
@@ -358,11 +393,11 @@ def restore_faces(orig_rgb: np.ndarray, up_rgb: np.ndarray, scale: int, weight: 
     dev = torch_device()
     with torch.inference_mode():
         for crop in helper.cropped_faces:
-            t = torch.from_numpy(np.ascontiguousarray(crop[:, :, ::-1])).to(dev).permute(2, 0, 1).float().div(255)
+            t = torch.from_numpy(np.ascontiguousarray(crop[:, :, ::-1])).to(dev).permute(2, 0, 1).to(dtype).div(255)
             t = t.sub(0.5).div(0.5).unsqueeze(0)
             # randomize_noise=False keeps the same face identical from frame to frame (no flicker).
             out = model(t, return_rgb=False, randomize_noise=False)[0]
-            out = out.clamp(-1, 1).add(1).div(2)[0].permute(1, 2, 0).cpu().numpy()
+            out = out.float().clamp(-1, 1).add(1).div(2)[0].permute(1, 2, 0).cpu().numpy()
             restored = np.ascontiguousarray((out[:, :, ::-1] * 255).round().astype(np.uint8))
             if weight < 0.999:
                 restored = cv2.addWeighted(restored, weight, crop, 1 - weight, 0)
@@ -420,8 +455,10 @@ def run_spandrel(p, inp: Path, out: Path, progress, cancelled):
     pix, enc_args = encoder_for(p)
     log = out.with_suffix(".log")
 
+    dec_vf = "format=rgb24" if is_rgb_pix_fmt(probe_pix_fmt(inp)) else \
+        "scale=in_color_matrix=bt709:in_range=tv:flags=accurate_rnd+full_chroma_int,format=rgb24"
     dec = subprocess.Popen([FFMPEG, "-v", "error", "-i", str(inp), "-map", "0:v:0",
-                            "-vf", "scale=in_color_matrix=bt709:in_range=tv:flags=accurate_rnd+full_chroma_int,format=rgb24",
+                            "-vf", dec_vf,
                             "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     lf = open(log, "ab")
     enc = subprocess.Popen([FFMPEG, "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w * s}x{h * s}",
@@ -503,32 +540,71 @@ def run_spandrel(p, inp: Path, out: Path, progress, cancelled):
 
 
 # ---------------------------------------------------------------- SeedVR2 engine
+_seedvr2_mod = {"loaded": False, "fn": None}
+
+
+def _seedvr2_inprocess(cmd_args: list[str], log: Path, cancelled) -> bool:
+    """Attempt to keep SeedVR2 warm in-process across segments so 3B/7B weights are not reloaded per 20s clip.
+    Returns False if the upstream CLI version does not expose a reusable entry point (falls back to subprocess).
+    """
+    if not SEEDVR2_PERSISTENT:
+        return False
+    try:
+        if not _seedvr2_mod["loaded"]:
+            if str(SEEDVR2_DIR) not in sys.path:
+                sys.path.insert(0, str(SEEDVR2_DIR))
+            import inference_cli  # type: ignore
+            _seedvr2_mod["fn"] = getattr(inference_cli, "run_inference", None) or getattr(inference_cli, "main", None)
+            _seedvr2_mod["loaded"] = True
+        fn = _seedvr2_mod["fn"]
+        if fn is None or fn.__name__ == "main":
+            return False
+        if cancelled():
+            raise Cancelled()
+        with open(log, "ab") as lf:
+            lf.write(b"[seedvr2] running warm in-process\n")
+        fn(cmd_args)
+        return True
+    except Cancelled:
+        raise
+    except Exception as e:
+        with open(log, "ab") as lf:
+            lf.write(f"[seedvr2] in-process fallback to subprocess: {e}\n".encode("utf-8", "replace"))
+        return False
+
+
 def run_seedvr2(p, inp: Path, out: Path, progress, cancelled):
     work = inp.parent
     log = out.with_suffix(".log")
     _, _, n = probe(inp)
-    # SeedVR2's reader is OpenCV-based: hand it a lossless H.264 file it can always open.
+    # SeedVR2's reader gets explicit BT.709 color tags so LAB colour correction stays accurate.
     seed_in = work / "seed_in.mp4"
-    run_logged([FFMPEG, "-v", "error", "-y", "-i", str(inp), "-map", "0:v:0", "-vf", "scale=in_color_matrix=bt709:in_range=tv,format=yuv444p",
-                "-c:v", "libx264", "-preset", "veryfast", "-qp", "0", str(seed_in)], log, cancelled)
+    in_vf = "scale=out_color_matrix=bt709:out_range=tv:flags=accurate_rnd+full_chroma_int,format=yuv444p" \
+        if is_rgb_pix_fmt(probe_pix_fmt(inp)) else \
+        "scale=in_color_matrix=bt709:in_range=tv:flags=accurate_rnd+full_chroma_int,format=yuv444p"
+    run_logged([FFMPEG, "-v", "error", "-y", "-i", str(inp), "-map", "0:v:0", "-vf", in_vf,
+                "-c:v", "libx264", "-preset", "veryfast", "-qp", "0", *COLOR_TAGS, str(seed_in)], log, cancelled)
     seed_out = work / "seed_out.mp4"
     short = min(min(p["width"], p["height"]), SEEDVR2_MAX_SHORT)
-    cmd = [SEEDVR2_PYTHON, str(Path(SEEDVR2_DIR) / "inference_cli.py"), str(seed_in), "--output", str(seed_out),
-           "--output_format", "mp4", "--resolution", str(short), "--batch_size", str(SEEDVR2_BATCH),
-           "--dit_model", p["model"], "--video_backend", "ffmpeg", "--10bit", "--color_correction", "lab",
-           *shlex.split(SEEDVR2_EXTRA)]
-    t0 = time.time()
-    est = max(30.0, n * 2.0)  # rough: refined by the real run, only used for the progress bar
-    with open(log, "ab") as lf:
-        proc = subprocess.Popen(cmd, stdout=lf, stderr=subprocess.STDOUT, cwd=SEEDVR2_DIR)
-        while proc.poll() is None:
-            if cancelled():
-                proc.kill()
-                raise Cancelled()
-            progress(min(0.9, 0.9 * (time.time() - t0) / est))
-            time.sleep(1)
-    if proc.returncode != 0:
-        raise RuntimeError(f"SeedVR2 failed: {tail(log)}")
+    cli_args = [str(seed_in), "--output", str(seed_out),
+                "--output_format", "mp4", "--resolution", str(short), "--batch_size", str(SEEDVR2_BATCH),
+                "--dit_model", p["model"], "--video_backend", "ffmpeg", "--10bit", "--color_correction", "lab",
+                *(["--chunk_size", str(SEEDVR2_CHUNK_SIZE), "--temporal_overlap", str(SEEDVR2_OVERLAP)] if SEEDVR2_CHUNK_SIZE > 0 else []),
+                *shlex.split(SEEDVR2_EXTRA)]
+    if not _seedvr2_inprocess(cli_args, log, cancelled):
+        cmd = [SEEDVR2_PYTHON, str(Path(SEEDVR2_DIR) / "inference_cli.py"), *cli_args]
+        t0 = time.time()
+        est = max(30.0, n * 2.0)  # rough: refined by the real run, only used for the progress bar
+        with open(log, "ab") as lf:
+            proc = subprocess.Popen(cmd, stdout=lf, stderr=subprocess.STDOUT, cwd=SEEDVR2_DIR)
+            while proc.poll() is None:
+                if cancelled():
+                    proc.kill()
+                    raise Cancelled()
+                progress(min(0.9, 0.9 * (time.time() - t0) / est))
+                time.sleep(1)
+        if proc.returncode != 0:
+            raise RuntimeError(f"SeedVR2 failed: {tail(log)}")
     if not seed_out.exists():  # some versions write <name>_upscaled.mp4 next to the input instead
         alt = list(work.glob("seed_in_upscaled*.mp4"))
         if not alt:
@@ -551,13 +627,17 @@ def run_seedvr2(p, inp: Path, out: Path, progress, cancelled):
 
 
 def run(p, inp: Path, out: Path, progress, cancelled):
-    """Optional stages at the source size, each lossless: dust repair -> colourise -> upscale."""
+    """Optional stages at the source size, each lossless: dust repair -> colourise -> upscale.
+    When both dust repair and colourisation run, optical flow computed in dust.py is shared with colorize.py
+    so RAFT does not run 3x on the exact same frames.
+    """
     engine = run_seedvr2 if p["engine"] == "seedvr2" else run_spandrel
     # rough shares of the time each stage takes, for the progress bar
     shares = [("dust", 0.15 if p["dust"] else 0), ("colour", 0.35 if p["colorize"] else 0)]
     done = 0.0
     temps = []
     src = inp
+    shared_flows = {} if (p["dust"] and p["colorize"]) else None
     try:
         if p["dust"]:
             cleaned = inp.with_name("dust.mkv")
@@ -567,7 +647,7 @@ def run(p, inp: Path, out: Path, progress, cancelled):
             lo, hi = (0, n) if p["colorize"] else (p["skip_head"], n - p["skip_tail"])
             dust.dust_file(inp, cleaned, ffmpeg=FFMPEG, probe=probe, device=torch_device(), fps=p["fps"], keys=p["keys"],
                            emit_from=lo, emit_to=hi, progress=lambda v: progress(done + shares[0][1] * v), cancelled=cancelled,
-                           log=out.with_suffix(".log"))
+                           log=out.with_suffix(".log"), flow_cache=shared_flows)
             done += shares[0][1]
             src = cleaned
         if p["colorize"]:
@@ -577,7 +657,8 @@ def run(p, inp: Path, out: Path, progress, cancelled):
             temps.append(coloured)
             base = done
             colorize.colorize_file(p, src, coloured, ffmpeg=FFMPEG, probe=probe, device=torch_device(), models_dir=MODELS,
-                                   progress=lambda v: progress(base + shares[1][1] * v), cancelled=cancelled, log=out.with_suffix(".log"))
+                                   progress=lambda v: progress(base + shares[1][1] * v), cancelled=cancelled,
+                                   log=out.with_suffix(".log"), flow_cache=shared_flows)
             done += shares[1][1]
             src = coloured
         return engine(p, src, out, lambda v: progress(done + (1 - done) * v), cancelled)

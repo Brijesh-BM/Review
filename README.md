@@ -9,16 +9,19 @@ It's a website you run on your own machine, or [put online](docs/HOSTING.md) for
 
 Everyone signs in with their own account and sees only their own videos.
 
-**Revive Images** (`/images.html`, the **Images** tab) does the same for still pictures. It is a separate page that you can offer as its own product. See [Revive Images](#revive4k-images-photos).
+**Revive Images** (`/images.html`, the **Images** tab) does the same for still pictures. It shares the same accounts, engines, navigation, and theme. See [Revive Images (photos)](#revive-images-photos).
 
 ## Quick start (Windows)
 
-Requirements: **Node.js 18+** and **FFmpeg** on PATH (`winget install Gyan.FFmpeg`).
+Requirements: **Node.js 20.15+** (22+ recommended) and **FFmpeg** on PATH (`winget install Gyan.FFmpeg`).
 
 ```powershell
 cd Revive
-powershell -ExecutionPolicy Bypass -File scripts\install-ai-engine.ps1   # one time: AI upscaler (~45 MB)
-powershell -ExecutionPolicy Bypass -File scripts\install-rife.ps1        # optional: AI smooth motion (~430 MB)
+powershell -ExecutionPolicy Bypass -File scripts\install-ai-engine.ps1   # one time (Windows): AI upscaler (~45 MB)
+powershell -ExecutionPolicy Bypass -File scripts\install-rife.ps1        # optional (Windows): AI smooth motion (~430 MB)
+# On Linux / macOS:
+# bash scripts/install-ai-engine.sh
+# bash scripts/install-rife.sh
 node server.js                                                          # or double-click start.bat
 ```
 
@@ -184,6 +187,11 @@ To go faster:
 | `AI_GPU` | `auto` | GPU id(s) for Real-ESRGAN, e.g. `0` or `0,1` |
 | `FFMPEG` / `FFPROBE` | from PATH | Custom FFmpeg binaries |
 | `IMAGE_MAX_MB` | `200` | Largest picture accepted by Revive Images |
+| `MAX_UPLOAD_GB` / `QUOTA_GB_PER_USER` | `100` / `0` | Video upload cap / per-user storage quota (`0` = unlimited) |
+| `RETENTION_DAYS` / `INCOMPLETE_UPLOAD_HOURS` | `0` / `48` | Auto-delete finished files after N days (`0` = keep) / clean abandoned partial uploads |
+| `ALLOW_SIGNUP` | off | `1` enables self-registration (`POST /api/auth/register`) |
+| `STRICT_PRIVACY` | off | `1` prevents admins from browsing other users' private videos, photos, and previews |
+| `BLOCK_PRIVATE_WORKERS` | off | `1` blocks loopback/RFC1918/metadata addresses when adding GPU workers |
 | `CONTACT_EMAIL` | (empty) | Contact address shown in the footer, FAQ, Terms and Privacy pages; hidden when empty |
 
 ## Project layout
@@ -209,24 +217,21 @@ docs/HOSTING.md      putting it online: Docker + Caddy, Cloudflare Tunnel, home 
 Dockerfile, docker-compose.yml, Caddyfile   server image with automatic HTTPS
 ```
 
-## Testing status
+## Testing
 
-- **Tested here** (Windows laptop, AMD integrated GPU):
-  - every engine, with and without RIFE, with all restoration options on
-  - accounts and security
-  - the scheduler, alerts, browser copies, the compare player and estimates
-  - encrypted worker connections, against a stand-in worker
-  - Revive Images over HTTP:
-    - upload, EXIF turning, black-and-white and transparency detection, refusing videos
-    - batch render with Classic and local AI, 4K and 8K, all four formats
-    - rotate, delete, single downloads and a ZIP that checks out
-    - through a CPU GPU-worker: lossless output, and colour with a pin
-    - not yet clicked through in a browser
-- **Not run yet:**
-  - the Python GPU worker itself (`gpu-worker/`), including face restoration and SeedVR2
-  - the Docker / Caddy deployment
+Run the automated test suite (uses Node's built-in `node:test`, zero npm dependencies):
 
-  Start each with a short test clip.
+```bash
+npm test
+```
+
+For the GPU worker (CPU validation + CUDA benchmark on NVIDIA hardware):
+
+```bash
+python gpu-worker/smoke_test.py
+```
+
+See [LICENSE](LICENSE), [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), [SECURITY.md](SECURITY.md), and [docs/CLOUD_ARCHITECTURE.md](docs/CLOUD_ARCHITECTURE.md).
 
 ## Licences
 

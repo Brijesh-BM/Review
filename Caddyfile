@@ -9,7 +9,7 @@
 
 	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
 
-	reverse_proxy revive4k:4000 {
+	reverse_proxy revive:4000 {
 		# stream progress and large downloads without buffering
 		flush_interval -1
 		transport http {

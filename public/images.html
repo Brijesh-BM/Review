@@ -11,13 +11,21 @@
 <header class="top">
   <a class="brand" href="/images.html" aria-label="Revive Images home"><span class="mark">R</span><span>Revive <em class="sub">Images</em></span></a>
   <nav class="tabs">
-    <a class="tab" href="/" target="_blank" rel="noopener" title="Video studio (opens in a new tab)">Studio</a>
-    <a class="tab" href="/#queue" target="_blank" rel="noopener">Render queue</a>
-    <a class="tab" href="/#workers" target="_blank" rel="noopener" id="workersTab" hidden>GPU workers</a>
+    <a class="tab" href="/">Studio</a>
+    <a class="tab" href="/#queue">Render queue</a>
+    <a class="tab" href="/#workers" id="workersTab" hidden>GPU workers</a>
     <a class="tab active" href="/images.html" aria-current="page">Images</a>
   </nav>
   <div class="pill" id="enginePill">Checking engines…</div>
-  <div class="row gap small"><span class="muted" id="userName"></span><button class="btn ghost slim" id="signOut">Sign out</button></div>
+  <button class="theme-btn" type="button" data-theme-toggle aria-label="Switch theme">☀</button>
+  <div class="usermenu" id="userMenu">
+    <button class="userbtn" id="userBtn" aria-haspopup="true"><span class="avatar" id="userAvatar">?</span><span id="userName"></span> ▾</button>
+    <div class="menu" id="userDrop" hidden>
+      <a class="menu-link" href="/#queue" style="display:block;padding:9px 12px;border-radius:8px;font-size:14px;color:var(--text);text-decoration:none">Render queue</a>
+      <button data-menu="password">Change password</button>
+      <button data-menu="logout">Sign out</button>
+    </div>
+  </div>
 </header>
 
 <main id="app" hidden>
@@ -85,7 +93,7 @@
         </div>
         <div class="row between wrap gap small muted">
           <span id="resultInfo"></span>
-          <span class="row gap"><button class="link" id="zoomBtn">Zoom 100%</button><a class="link" id="openFull" target="_blank" hidden>Open full size</a><a class="btn slim primary" id="dlBtn" hidden>Download</a></span>
+          <span class="row gap wrap"><button class="link" id="zoomBtn">Zoom 100%</button><a class="link" id="wipeBtn" hidden>Export wipe clip</a><a class="link" id="openFull" target="_blank" rel="noopener" hidden>Open full size</a><a class="btn slim primary" id="dlBtn" hidden>Download</a></span>
         </div>
         <div class="notes" id="notes"></div>
       </div>
@@ -161,6 +169,7 @@
       <div class="card actionbar">
         <div class="small muted" id="actionInfo"></div>
         <div class="row gap wrap">
+          <label class="small muted row gap" id="batchAutoWrap" hidden><input type="checkbox" id="batchAuto" checked> Auto-preset per photo</label>
           <button class="btn" id="renderSelBtn" disabled>Render selected</button>
           <button class="btn primary" id="renderBtn">Render this picture</button>
         </div>
@@ -177,7 +186,7 @@
 
 <div class="pinmenu" id="pinMenu" hidden></div>
 <div class="toast" id="toast" hidden></div>
-<script src="/images.js"></script>
 <script src="/site.js"></script>
+<script src="/images.js"></script>
 </body>
 </html>

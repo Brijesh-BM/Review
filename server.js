@@ -22,7 +22,7 @@ const PUBLIC = path.join(cfg.ROOT, 'public');
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.jpg': 'image/jpeg', '.png': 'image/png', '.svg': 'image/svg+xml', '.json': 'application/json', '.ico': 'image/x-icon',
-  '.mkv': 'video/x-matroska', '.mp4': 'video/mp4', '.webp': 'image/webp', '.tif': 'image/tiff',
+  '.mkv': 'video/x-matroska', '.mp4': 'video/mp4', '.mov': 'video/quicktime', '.webp': 'image/webp', '.tif': 'image/tiff',
   '.woff2': 'font/woff2',
 };
 
@@ -100,35 +100,55 @@ async function systemInfo() {
   };
 }
 
-/** A video the user may use: their own, or any for an admin. Others look like "not found". */
+/** A video the user may use: their own, or any for an admin (unless STRICT_PRIVACY=1). Others look like "not found". */
 async function uploadFor(id, user) {
   const u = await uploads.get(id);
-  if (user.role !== 'admin' && u.owner !== user.id) throw httpError(404, 'Upload not found');
+  if (!auth.canAccessOwner(user, u.owner)) throw httpError(404, 'Upload not found');
   return u;
 }
-const withOwnerNames = (list, user) => (user.role === 'admin' ? list.map((x) => ({ ...x, ownerName: x.owner ? auth.userName(x.owner) : null })) : list);
+const withOwnerNames = (list, user) => (user.role === 'admin' && !cfg.STRICT_PRIVACY ? list.map((x) => ({ ...x, ownerName: x.owner ? auth.userName(x.owner) : null })) : list);
 const ok = { ok: true };
 
 // [method, path, handler(req, match, url, user), access: public | user | admin]
 const routes = [
+  // ----- health -----
+  ['GET', /^\/healthz$/, async () => ({ ok: true, service: 'revive' }), 'public'],
+  ['GET', /^\/readyz$/, async () => ({ ok: true, ffmpeg: true, workersOnline: remote.capabilities().workers, localAi: engine.aiStatus().available }), 'public'],
+
   // ----- accounts -----
-  ['GET', /^\/api\/auth\/state$/, async (req, m, url, user) => ({ setup: auth.needsSetup(), codeRequired: auth.needsSetup() && !auth.isLocalDirect(req), user: auth.publicUser(user) }), 'public'],
+  ['GET', /^\/api\/auth\/state$/, async (req, m, url, user) => ({
+    setup: auth.needsSetup(), codeRequired: auth.needsSetup() && !auth.isLocalDirect(req),
+    signupAllowed: cfg.ALLOW_SIGNUP && !auth.needsSetup(), strictPrivacy: cfg.STRICT_PRIVACY,
+    user: auth.publicUser(user),
+  }), 'public'],
   ['POST', /^\/api\/auth\/setup$/, async (req) => {
     const r = await auth.setup(await readJsonBody(req), req);
     await uploads.adoptOrphans(r.user.id); // videos and jobs from before accounts existed
     jobs.adoptOrphans(r.user.id);
     return { user: r.user, setCookie: r.cookie };
   }, 'public'],
+  ['POST', /^\/api\/auth\/register$/, async (req) => {
+    const r = await auth.register(await readJsonBody(req), req);
+    return { user: r.user, setCookie: r.cookie };
+  }, 'public'],
   ['POST', /^\/api\/auth\/login$/, async (req) => {
     const r = await auth.login(await readJsonBody(req), req);
     return { user: r.user, setCookie: r.cookie };
   }, 'public'],
-  ['GET', /^\/api\/site$/, async () => ({ contact: cfg.CONTACT_EMAIL || null }), 'public'],
+  ['GET', /^\/api\/site$/, async () => ({ contact: cfg.CONTACT_EMAIL || null, retentionDays: cfg.RETENTION_DAYS || 0, signupAllowed: cfg.ALLOW_SIGNUP }), 'public'],
   ['POST', /^\/api\/auth\/logout$/, async (req) => ({ ok: true, setCookie: auth.clearCookie(req) }), 'public'],
   ['POST', /^\/api\/auth\/password$/, async (req, m, url, user) => {
     // The session version bump signs out every other device; this one gets a fresh cookie.
     const u = await auth.changePassword(user, await readJsonBody(req));
     return { ok: true, setCookie: auth.sessionCookie(u, req) };
+  }, 'user'],
+  ['DELETE', /^\/api\/me$/, async (req, m, url, user) => {
+    const b = await readJsonBody(req);
+    await auth.deleteSelf(user, b.password);
+    await jobs.removeAllForUser(user.id);
+    await uploads.removeAllForUser(user.id);
+    await images.removeAllForUser(user.id);
+    return { ok: true, setCookie: auth.clearCookie(req) };
   }, 'user'],
   ['POST', /^\/api\/me\/notify$/, async (req, m, url, user) => notify.setWebhook(user, (await readJsonBody(req)).webhook), 'user'],
   ['POST', /^\/api\/me\/notify\/test$/, async (req, m, url, user) => { await notify.test(user); return ok; }, 'user'],
@@ -148,7 +168,8 @@ const routes = [
   ['POST', /^\/api\/uploads$/, async (req, m, url, user) => uploads.create(await readJsonBody(req), user.id), 'user'],
   ['GET', /^\/api\/uploads\/([a-f0-9]+)$/, async (req, m, url, user) => { const u = await uploadFor(m[1], user); delete u.file; return u; }, 'user'],
   ['PUT', /^\/api\/uploads\/([a-f0-9]+)\/chunks\/(\d+)$/, async (req, m, url, user) => { await uploadFor(m[1], user); return uploads.writeChunk(m[1], m[2], req); }, 'user'],
-  ['POST', /^\/api\/uploads\/([a-f0-9]+)\/complete$/, async (req, m, url, user) => { await uploadFor(m[1], user); return uploads.complete(m[1]); }, 'user'],
+  ['POST', /^\/api\/uploads\/([a-f0-9]+)\/complete$/, async (req, m, url, user) => { await uploadFor(m[1], user); return uploads.complete(m[1], { sync: url.searchParams.get('sync') === '1' }); }, 'user'],
+  ['GET', /^\/api\/uploads\/([a-f0-9]+)\/shots$/, async (req, m, url, user) => { await uploadFor(m[1], user); return uploads.getShots(m[1]); }, 'user'],
   ['DELETE', /^\/api\/uploads\/([a-f0-9]+)$/, async (req, m, url, user) => {
     await uploadFor(m[1], user);
     if (jobs.sourceInUse(m[1])) throw httpError(409, 'A job is still using this video');
@@ -168,7 +189,7 @@ const routes = [
     const b = await readJsonBody(req);
     const up = await uploadFor(b.uploadId, user);
     if (!up.complete) throw httpError(400, 'Upload is not complete');
-    return engine.renderPreview(up, P.normalizeSettings(b.settings), b.time);
+    return engine.renderPreview(up, P.normalizeSettings(b.settings), b.time, user.id);
   }, 'user'],
   // Colour pins: the shot a pin at this time belongs to (the pin holds its colour for that shot).
   ['POST', /^\/api\/shot$/, async (req, m, url, user) => {
@@ -184,7 +205,7 @@ const routes = [
   ['POST', /^\/api\/images$/, async (req, m, url, user) => images.create(req, url.searchParams.get('name'), user), 'user'],
   ['POST', /^\/api\/images\/render$/, async (req, m, url, user) => {
     const b = await readJsonBody(req);
-    return images.enqueue(Array.isArray(b.ids) ? b.ids.slice(0, 500) : [], b.settings, user);
+    return images.enqueue(Array.isArray(b.ids) ? b.ids.slice(0, 500) : [], b.settings, user, { useRecommended: !!b.useRecommended });
   }, 'user'],
   ['GET', /^\/api\/images\/([a-f0-9]{16})$/, async (req, m, url, user) => images.view(m[1], user), 'user'],
   ['POST', /^\/api\/images\/([a-f0-9]{16})\/rotate$/, async (req, m, url, user) => images.rotate(m[1], user, (await readJsonBody(req)).dir), 'user'],
@@ -251,16 +272,67 @@ const server = http.createServer(async (req, res) => {
       }
     }
     let m;
+    if ((m = /^\/api\/uploads\/([a-f0-9]+)\/filmstrip$/.exec(p)) && ['GET', 'HEAD'].includes(req.method)) {
+      requireAccess('user', user);
+      await uploadFor(m[1], user);
+      const f = await uploads.getFilmstrip(m[1]);
+      return sendFile(req, res, f, { cache: 'private, max-age=3600' });
+    }
+    if (p === '/api/pins/mask' && req.method === 'POST') {
+      requireAccess('user', user);
+      const b = await readJsonBody(req);
+      let imgBuf;
+      if (b.imageId) {
+        const fp = images.filePath(b.imageId, user, 'src');
+        imgBuf = await fsp.readFile(fp.path);
+      } else if (b.previewUrl && typeof b.previewUrl === 'string' && b.previewUrl.startsWith('/previews/')) {
+        const parts = b.previewUrl.slice('/previews/'.length).split('/');
+        if (parts.length < 3 || !auth.canAccessOwner(user, parts[0])) throw httpError(404, 'Preview not found');
+        const pf = safeJoin(cfg.PREVIEWS, b.previewUrl.slice('/previews/'.length));
+        if (!pf) throw httpError(400, 'Bad path');
+        imgBuf = await fsp.readFile(pf);
+      } else {
+        throw httpError(400, 'Provide imageId or previewUrl');
+      }
+      const { png } = await remote.predictMask(imgBuf, b.prompt || {});
+      res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'no-store' });
+      return res.end(png);
+    }
+    if (p === '/api/events' && req.method === 'GET') {
+      requireAccess('user', user);
+      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
+      res.write('event: ready\ndata: {}\n\n');
+      const off = jobs.onUpdate((jobId) => {
+        try {
+          jobs.assertAccess(jobId, user);
+          res.write(`event: job\ndata: ${JSON.stringify({ id: jobId })}\n\n`);
+        } catch { /* not visible to this user */ }
+      });
+      const ping = setInterval(() => { try { res.write(': ping\n\n'); } catch { /* closed */ } }, 25_000);
+      req.on('close', () => { off(); clearInterval(ping); });
+      return;
+    }
     if ((m = /^\/api\/jobs\/([a-f0-9]+)\/(download|stream)$/.exec(p)) && ['GET', 'HEAD'].includes(req.method)) {
       requireAccess('user', user);
       jobs.assertAccess(m[1], user);
       const out = jobs.outputPath(m[1]);
       return sendFile(req, res, out.path, { download: m[2] === 'download' ? out.name : null });
     }
+    if ((m = /^\/api\/jobs\/([a-f0-9]+)\/wipe$/.exec(p)) && ['GET', 'HEAD'].includes(req.method)) {
+      requireAccess('user', user);
+      const j = jobs.assertAccess(m[1], user);
+      const wf = await jobs.ensureWipeVideo(m[1]);
+      return sendFile(req, res, wf, { download: `${j.name.replace(/\.[^.]+$/, '')} [Revive wipe].mp4`, cache: 'private, max-age=3600' });
+    }
     if ((m = /^\/api\/jobs\/([a-f0-9]+)\/media\/(after|before)\.mp4$/.exec(p)) && ['GET', 'HEAD'].includes(req.method)) {
       requireAccess('user', user);
       jobs.assertAccess(m[1], user);
       return sendFile(req, res, jobs.proxyFile(m[1], m[2]), { cache: 'private, max-age=3600' });
+    }
+    if ((m = /^\/api\/images\/([a-f0-9]{16})\/wipe$/.exec(p)) && ['GET', 'HEAD'].includes(req.method)) {
+      requireAccess('user', user);
+      const wf = await images.makeWipeClip(m[1], user);
+      return sendFile(req, res, wf.path, { download: wf.name, cache: 'private, max-age=60' });
     }
     if ((m = /^\/api\/images\/([a-f0-9]{16})\/(src|thumb|view|before|result|download)$/.exec(p)) && ['GET', 'HEAD'].includes(req.method)) {
       requireAccess('user', user);
@@ -274,7 +346,12 @@ const server = http.createServer(async (req, res) => {
     if (p.startsWith('/api/')) return sendJson(res, 404, { error: 'Unknown endpoint' });
     if (p.startsWith('/previews/')) {
       requireAccess('user', user);
-      const f = safeJoin(cfg.PREVIEWS, p.slice('/previews/'.length));
+      const rel = p.slice('/previews/'.length);
+      const parts = rel.split('/').filter(Boolean);
+      // Owner-scoped path: /previews/<ownerId>/<previewId>/<file>
+      if (parts.length < 3) return sendJson(res, 404, { error: 'Not found' });
+      if (!auth.canAccessOwner(user, parts[0])) return sendJson(res, 404, { error: 'Not found' });
+      const f = safeJoin(cfg.PREVIEWS, rel);
       return f ? sendFile(req, res, f, { cache: 'private, max-age=3600' }) : sendJson(res, 400, { error: 'Bad path' });
     }
     let f = safeJoin(PUBLIC, p === '/' ? 'index.html' : p.slice(1));
@@ -307,13 +384,35 @@ server.requestTimeout = 0; // big chunk uploads on slow links
   await engine.availableEncoders();
   await remote.init();
   await images.init();
+  // Periodic stale-upload & retention cleanup (every hour).
+  const cleanup = () => {
+    uploads.cleanupStale(jobs.sourceInUse).catch(() => {});
+    jobs.cleanupExpired().catch(() => {});
+    images.cleanupExpired().catch(() => {});
+  };
+  setInterval(cleanup, 3600e3).unref();
+  setTimeout(cleanup, 30_000).unref();
+
   const ai = engine.aiStatus();
   server.listen(cfg.PORT, cfg.HOST, () => {
     console.log(`\n  Revive running at http://${cfg.HOST === '0.0.0.0' ? 'localhost' : cfg.HOST}:${cfg.PORT}`);
-    console.log(`  AI engine: ${ai.available ? 'Real-ESRGAN ready (' + ai.models.join(', ') + ')' : 'not installed - Classic engine only (run scripts\\install-ai-engine.ps1)'}`);
+    console.log(`  AI engine: ${ai.available ? 'Real-ESRGAN ready (' + ai.models.join(', ') + ')' : 'not installed - Classic engine only (run scripts\\install-ai-engine.ps1 or scripts/install-ai-engine.sh)'}`);
     console.log(`  Data folder: ${cfg.DATA}`);
     console.log(auth.needsSetup()
       ? `  First visit: create the admin account in the browser.\n  From another computer you will need this one-time setup code: ${auth.setupCode()}\n`
       : '');
   });
+
+  // Graceful shutdown for Docker/Kubernetes/systemd deploys.
+  let shuttingDown = false;
+  const shutdown = async (sig) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`\n  Received ${sig}, saving state and shutting down...`);
+    server.close();
+    await jobs.shutdown().catch(() => {});
+    process.exit(0);
+  };
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 })();

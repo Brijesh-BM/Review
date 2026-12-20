@@ -57,6 +57,7 @@ async function boot() {
   if (!st.user) { location.href = '/'; return; }
   S.user = st.user;
   $('#userName').textContent = st.user.username;
+  $('#userAvatar').textContent = st.user.username[0];
   $('#workersTab').hidden = st.user.role !== 'admin'; // same menu as the video studio
   [S.pre, S.vp] = await Promise.all([api('/api/images/presets'), api('/api/presets')]);
   await refreshSys();
@@ -191,6 +192,7 @@ function updateAction() {
   const n = S.sel.size;
   $('#renderSelBtn').disabled = !n;
   $('#renderSelBtn').textContent = n ? `Render ${n} selected` : 'Render selected';
+  $('#batchAutoWrap').hidden = n <= 1;
 }
 
 // ---------- gallery ----------
@@ -248,7 +250,7 @@ function updateSel() {
 }
 
 async function removeImages(ids) {
-  if (!confirm(ids.length === 1 ? 'Delete this picture and its result?' : `Delete ${ids.length} pictures and their results?`)) return;
+  if (!(await ReviveUI.confirm(ids.length === 1 ? 'Delete this picture and its result?' : `Delete ${ids.length} pictures and their results?`, { title: 'Delete picture', okText: 'Delete', danger: true }))) return;
   for (const id of ids) await api(`/api/images/${id}`, { method: 'DELETE' }).catch((e) => toast(e.message, true));
   ids.forEach((id) => S.sel.delete(id));
   await refreshList();
@@ -300,10 +302,11 @@ function renderMeta() {
   $('#resultInfo').textContent = r.status === 'error' ? '' : res ? `Result: ${res.W} × ${res.H} ${res.format.toUpperCase()} · ${fmtBytes(res.bytes)} · ${engine}${res.model && res.engine !== 'classic' ? ` · ${res.model}` : ''} · ${fmtSecs(res.ms)}${print}` : '';
   const notes = [...(r.status === 'error' ? [`Failed: ${r.error}`] : []), ...(res?.notes || [])];
   $('#notes').innerHTML = notes.map((n) => `<p class="${n.startsWith('Failed') ? 'bad' : ''}">${esc(n)}</p>`).join('');
-  $('#dlBtn').hidden = $('#openFull').hidden = !res;
+  $('#dlBtn').hidden = $('#openFull').hidden = $('#wipeBtn').hidden = !res;
   if (res) {
     $('#dlBtn').href = `/api/images/${r.id}/download`;
     $('#openFull').href = file(r, 'result', res.v);
+    $('#wipeBtn').href = `/api/images/${r.id}/wipe`;
   }
   $$('#viewMode button').forEach((b) => { b.disabled = b.dataset.v === 'compare' && !res; b.classList.toggle('active', b.dataset.v === S.view); });
 }
@@ -345,7 +348,13 @@ function renderPins() {
     </div>`).join('');
   $$('#pinList input[data-pin]').forEach((el) => (el.onchange = () => {
     const p = pins[Number(el.dataset.pin)];
+    // Sync named colour across the current picture AND all other loaded pictures in the gallery.
     for (const q of pins) if (q === p || (p.name && q.name === p.name)) q.color = el.value;
+    if (p.name) {
+      for (const rec of S.list) {
+        for (const q of (rec.settings?.colorPins || [])) if (q.name === p.name) q.color = el.value;
+      }
+    }
     renderPins();
   }));
   $$('#pinList [data-del]').forEach((el) => (el.onclick = () => { S.s.colorPins = pins.filter((_, k) => k !== Number(el.dataset.del)); renderPins(); }));
@@ -359,9 +368,16 @@ function drawPinDraft(a, b) {
   Object.assign(d.style, { left: Math.min(a.x, b.x) * 100 + '%', top: Math.min(a.y, b.y) * 100 + '%', width: Math.abs(b.x - a.x) * 100 + '%', height: Math.abs(b.y - a.y) * 100 + '%' });
 }
 
+async function promptNewPin() {
+  const picked = await ReviveUI.promptColor('Pick true colour', { initial: $('#pinColor').value || '#b02a37', allowName: true });
+  if (!picked) return;
+  $('#pinColor').value = picked.color;
+  addPin(picked.color, picked.name);
+}
+
 function showPinMenu(x, y) {
   const names = pinNames();
-  if (!names.size) return $('#pinColor').click();
+  if (!names.size) return promptNewPin();
   const menu = $('#pinMenu');
   menu.innerHTML = [...names].map(([n, c]) => `<button data-name="${esc(n)}"><i style="background:${esc(c)}"></i>${esc(n)}</button>`).join('') +
     '<button data-new="1"><i class="new">+</i>New colour…</button>';
@@ -369,7 +385,7 @@ function showPinMenu(x, y) {
   menu.hidden = false;
   $$('button', menu).forEach((b) => (b.onclick = () => {
     menu.hidden = true;
-    if (b.dataset.new) return $('#pinColor').click();
+    if (b.dataset.new) return promptNewPin();
     addPin(names.get(b.dataset.name), b.dataset.name);
   }));
 }
@@ -439,9 +455,9 @@ function renderUploads() {
 }
 
 // ---------- render ----------
-async function render(ids) {
+async function render(ids, { useRecommended = false } = {}) {
   try {
-    const r = await api('/api/images/render', { method: 'POST', body: { ids, settings: S.s } });
+    const r = await api('/api/images/render', { method: 'POST', body: { ids, settings: S.s, useRecommended } });
     toast(r.queued ? `${r.queued} picture${r.queued > 1 ? 's' : ''} on the way.` : 'Already rendering.');
     await refreshList();
     poll(true);
@@ -469,7 +485,29 @@ function bindAll() {
   document.addEventListener('drop', (e) => uploadFiles(e.dataTransfer.files));
   $('#fileInput').onchange = (e) => { uploadFiles(e.target.files); e.target.value = ''; };
   $('#fileInput2').onchange = (e) => { uploadFiles(e.target.files); e.target.value = ''; };
-  $('#signOut').onclick = async () => { await api('/api/auth/logout', { method: 'POST' }).catch(() => {}); location.href = '/'; };
+  $('#userBtn').onclick = (e) => { e.stopPropagation(); $('#userDrop').hidden = !$('#userDrop').hidden; };
+  document.addEventListener('click', () => ($('#userDrop').hidden = true));
+  $$('#userDrop [data-menu]').forEach((b) => (b.onclick = async () => {
+    $('#userDrop').hidden = true;
+    if (b.dataset.menu === 'logout') { await api('/api/auth/logout', { method: 'POST' }).catch(() => {}); location.href = '/'; }
+    if (b.dataset.menu === 'password') {
+      const d = document.createElement('dialog');
+      d.className = 'card dlg';
+      d.innerHTML = `<form method="dialog" style="width:min(360px,80vw)"><h2 style="margin-top:0">Change password</h2>
+        <label style="display:block;margin:10px 0"><span class="small muted">Current password</span><input name="current" type="password" required style="display:block;width:100%;margin-top:4px;padding:9px;border-radius:8px;border:1px solid var(--line);background:var(--bg2);color:var(--text)"></label>
+        <label style="display:block;margin:10px 0"><span class="small muted">New password</span><input name="password" type="password" minlength="8" required style="display:block;width:100%;margin-top:4px;padding:9px;border-radius:8px;border:1px solid var(--line);background:var(--bg2);color:var(--text)"></label>
+        <div class="row gap" style="margin-top:16px"><button class="btn ghost" value="cancel" formnovalidate>Cancel</button><button class="btn primary" value="ok">Save</button></div></form>`;
+      document.body.appendChild(d);
+      d.onclose = async () => {
+        if (d.returnValue === 'ok') {
+          const f = d.querySelector('form');
+          try { await api('/api/auth/password', { method: 'POST', body: { current: f.current.value, password: f.password.value } }); toast('Password changed.'); } catch (ex) { toast(ex.message, true); }
+        }
+        d.remove();
+      };
+      d.showModal();
+    }
+  }));
 
   $('#selAll').onchange = (e) => { S.sel = new Set(e.target.checked ? S.list.map((r) => r.id) : []); renderGallery(); };
   $('#delSel').onclick = () => removeImages([...S.sel]);
@@ -491,10 +529,14 @@ function bindAll() {
   }));
 
   $('#renderBtn').onclick = () => cur() && render([S.cur]);
-  $('#renderSelBtn').onclick = () => {
+  $('#renderSelBtn').onclick = async () => {
     const ids = [...S.sel];
-    if (ids.length > 1 && !confirm(`Render ${ids.length} pictures with these settings? (Colour pins stay with the picture they were placed on.)`)) return;
-    render(ids);
+    const auto = $('#batchAuto').checked;
+    const msg = auto
+      ? `Render ${ids.length} pictures using each photo's recommended type (keeping the current size, engine & format)?`
+      : `Render ${ids.length} pictures with the current settings? (Colour pins stay with the picture they were placed on.)`;
+    if (ids.length > 1 && !(await ReviveUI.confirm(msg, { title: 'Batch render', okText: `Render ${ids.length}` }))) return;
+    render(ids, { useRecommended: auto });
   };
 
   $('#rotL').onclick = () => rotate('ccw');
@@ -554,10 +596,6 @@ function bindCompare() {
     const box = Math.abs(b.x - a.x) > 0.01 && Math.abs(b.y - a.y) > 0.01;
     S.pinDraft = box ? { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), x2: Math.max(a.x, b.x), y2: Math.max(a.y, b.y) } : { x: a.x, y: a.y };
     showPinMenu(e.clientX, e.clientY);
-  });
-  $('#pinColor').addEventListener('change', () => {
-    const name = (prompt('Name this colour to reuse it on other pictures (e.g. Grandma\'s saree). Leave empty for none:', '') || '').trim();
-    addPin($('#pinColor').value, name);
   });
   document.addEventListener('pointerdown', (e) => { if (!e.target.closest('#pinMenu')) $('#pinMenu').hidden = true; });
   $('#pinBtn').onclick = () => {

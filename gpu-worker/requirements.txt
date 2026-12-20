@@ -1,9 +1,11 @@
 # Install PyTorch with CUDA first (see README), then: pip install -r requirements.txt
 fastapi>=0.110
 uvicorn>=0.29
+python-multipart>=0.0.9
+Pillow>=10
 spandrel>=0.4
-# black-and-white colourisation (DDColor). colorize.py uses its DDColor colour-space helpers: keep within 0.2.x
-spandrel_extra_arches>=0.2,<0.3
+# black-and-white colourisation (DDColor). colorize.py now uses pure-PyTorch sRGB<->Lab, no private import
+spandrel_extra_arches>=0.2
 # colour pins: SAM 2.1 (Apache-2.0) finds and follows each pinned object
 transformers>=4.56
 numpy>=1.26
