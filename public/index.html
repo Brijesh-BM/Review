@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Revive: restore old video in 4K</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%23111111'/><text x='16' y='22' font-size='16' font-family='Arial' font-weight='700' text-anchor='middle' fill='%23ffffff'>R</text></svg>">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="/" aria-label="Revive home"><span class="mark">R</span><span>Revive</span></a>
+  <nav class="tabs" role="tablist">
+    <button class="tab active" data-view="studio" role="tab">Studio</button>
+    <button class="tab" data-view="queue" role="tab">Render queue <span class="count" id="queueCount"></span></button>
+    <button class="tab" data-view="workers" role="tab">GPU workers <span class="count ok" id="workerCount"></span></button>
+    <a class="tab" href="/images.html" target="_blank" rel="noopener" title="Restore and upscale photos to 4K, 8K and print sizes (opens in a new tab)">Images</a>
+  </nav>
+  <div class="pill" id="enginePill">Checking engine…</div>
+  <div class="usermenu" id="userMenu" hidden>
+    <button class="userbtn" id="userBtn" aria-haspopup="true"><span class="avatar" id="userAvatar">?</span><span id="userName"></span> ▾</button>
+    <div class="menu" id="userDrop" hidden>
+      <button data-menu="alerts">Alerts</button>
+      <button data-menu="password">Change password</button>
+      <button data-menu="users" id="menuUsers">Users</button>
+      <button data-menu="logout">Sign out</button>
+    </div>
+  </div>
+</header>
+
+<!-- ================= SIGN IN / FIRST SETUP ================= -->
+<section class="authwrap" id="view-auth" hidden>
+  <form class="card authcard" id="authForm" autocomplete="on">
+    <div class="brand big"><span class="mark">R</span><span>Revive</span></div>
+    <h2 id="authTitle">Sign in</h2>
+    <p class="muted small" id="authHint"></p>
+    <label>Username <input name="username" autocomplete="username" required minlength="3" maxlength="32"></label>
+    <label>Password <input name="password" type="password" autocomplete="current-password" required minlength="8"></label>
+    <label id="authConfirmWrap" hidden>Confirm password <input name="confirm" type="password" autocomplete="new-password" minlength="8"></label>
+    <label id="authCodeWrap" hidden>Setup code <input name="code" autocomplete="off" spellcheck="false" placeholder="XXXX-XXXX from the server window"></label>
+    <button class="btn primary" type="submit" id="authSubmit">Sign in</button>
+    <p class="autherr" id="authErr" hidden></p>
+    <p class="authlegal">By signing in you agree to the <a href="/terms.html" target="_blank" rel="noopener">Terms</a> and <a href="/privacy.html" target="_blank" rel="noopener">Privacy policy</a>. <a href="/faq.html" target="_blank" rel="noopener">FAQ</a></p>
+  </form>
+</section>
+
+<main id="app">
+<!-- ================= STUDIO ================= -->
+<section id="view-studio">
+  <div class="intro" id="intro">
+    <div class="intro-text">
+      <p class="eyebrow">Feature-length video restoration</p>
+      <h1>Bring old footage back to life, in&nbsp;4K.</h1>
+      <p class="lead">Upload a film, VHS transfer, DVD or early digital video of any length. Revive removes noise and compression damage, repairs faded colour, rebuilds edges and texture with AI, and masters it up to 4K UHD.</p>
+      <ul class="steps-inline">
+        <li><b>1</b> Upload</li><li><b>2</b> Choose a restoration profile</li><li><b>3</b> Compare before / after</li><li><b>4</b> Render the full movie</li>
+      </ul>
+      <a class="imglink" href="/images.html" target="_blank" rel="noopener"><span>📷</span><span><b>Restoring photos?</b> Open Revive Images: old prints, portraits, art and anime up to 8K →</span></a>
+    </div>
+
+    <label class="drop" id="drop" tabindex="0">
+      <input type="file" id="fileInput" accept="video/*,.mkv,.avi,.vob,.ts,.m2ts,.mts,.mpg,.mpeg,.wmv,.flv,.3gp,.mov,.mp4,.webm,.dv,.m4v,.divx,.ogv">
+      <svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M7 5v14M17 5v14M2 9.5h5M2 14.5h5M17 9.5h5M17 14.5h5"/></svg>
+      <strong>Drop your video here</strong>
+      <span>or <u>browse files</u></span>
+      <small>Full movies welcome: 2–3 hours, tens of GB. If the upload is interrupted, pick the same file again to resume.</small>
+    </label>
+
+    <div class="upload card" id="uploadCard" hidden>
+      <div class="row between"><strong id="upName">file</strong><span id="upPct">0%</span></div>
+      <div class="bar"><i id="upBar"></i></div>
+      <div class="row between muted small"><span id="upDetail"></span><button class="link" id="upCancel">Cancel</button></div>
+    </div>
+
+    <div class="recent" id="recentWrap" hidden>
+      <h3>Your videos</h3>
+      <div id="recent"></div>
+    </div>
+  </div>
+
+  <div class="workspace" id="workspace" hidden>
+    <div class="ws-head">
+      <button class="link" id="backBtn">← Choose another video</button>
+    </div>
+
+    <div class="layout">
+      <!-- Source -->
+      <aside class="card source" id="sourceCard"></aside>
+
+      <!-- Settings -->
+      <div class="card settings">
+        <h2>Restoration profile</h2>
+        <div class="profiles" id="profiles"></div>
+
+        <h2>Output resolution</h2>
+        <div class="targets" id="targets"></div>
+        <p class="geo" id="geoLine"></p>
+
+        <h2>Upscaling engine</h2>
+        <div class="engines">
+          <button class="engine" data-engine="remote">
+            <b>NVIDIA GPU worker <em class="badge">Best</em></b><span>SeedVR2 and Real-ESRGAN models on a remote NVIDIA GPU: cloud, gaming PC or lab machine.</span>
+          </button>
+          <button class="engine" data-engine="ai">
+            <b>AI on this computer</b><span>Real-ESRGAN on your own GPU (AMD / Intel / NVIDIA via Vulkan).</span>
+          </button>
+          <button class="engine" data-engine="classic">
+            <b>Classic</b><span>Restoration filters + Lanczos scaling. Fast, no GPU needed, no invented detail.</span>
+          </button>
+        </div>
+        <div class="field" id="aiModelField">
+          <label>AI model</label>
+          <div class="seg" data-k="aiModel" id="aiModels"></div>
+        </div>
+        <div class="field slider" id="aiStrengthField">
+          <label>AI strength <output data-o="aiStrength"></output> <i class="tip" title="100% = pure AI. Lower values mix in a plain high-quality enlargement of the original, which keeps real texture and avoids waxy skin or invented detail. 80–90% suits most old live-action footage.">?</i></label>
+          <input type="range" data-k="aiStrength" min="0.5" max="1" step="0.05">
+        </div>
+        <div class="field" id="faceField">
+          <label>Face restoration <i class="tip" title="Finds every face and rebuilds it with GFPGAN v1.4, a model trained only on faces, then blends it back. 'Natural' keeps more of the original face; 'Strong' gives the cleanest result but can look less like the person.">?</i>
+            <span class="muted small" id="faceNote"></span></label>
+          <div class="seg" data-k="faceRestore"><button data-v="0">Off</button><button data-v="0.5">Natural</button><button data-v="0.8">Strong</button></div>
+        </div>
+        <div class="field col" id="remoteModelField">
+          <label>Worker model <span class="muted small" id="remoteGpus"></span></label>
+          <div class="seg wrap" id="remoteModels"></div>
+        </div>
+
+        <details class="group" open id="colorizeGroup">
+          <summary>Colourise <em>black-and-white films</em></summary>
+          <div class="field"><label>Add colour <i class="tip" title="AI colourisation (DDColor) for black-and-white films, on the NVIDIA GPU worker. Auto colourises only videos the scan found to be black and white (sepia and other toned prints included); colour videos keep their own colours. The picture's brightness and detail are never changed: only colour is added, kept steady from frame to frame and inside the edges. The AI picks likely colours: skin, sky and plants are usually right, clothes and cars are a plausible guess.">?</i>
+            <span class="muted small" id="colorizeNote"></span></label>
+            <div class="seg" data-k="colorize"><button data-v="auto">Auto</button><button data-v="on">On</button><button data-v="off">Off</button></div></div>
+          <div class="field" id="colorStyleField"><label>Colour style <i class="tip" title="Natural: realistic, film-like colour (DDColor ModelScope). Vivid: richer, bolder colour (DDColor Artistic).">?</i></label>
+            <div class="seg" data-k="colorStyle"><button data-v="natural">Natural</button><button data-v="vivid">Vivid</button></div></div>
+          <div class="field slider" id="colorAmountField"><label>Colour amount <output data-o="colorAmount"></output> <i class="tip" title="How strong the added colour is. Lower gives the soft, slightly faded look of early colour film; brightness and detail stay the same at any setting.">?</i></label>
+            <input type="range" data-k="colorAmount" min="0.5" max="1.3" step="0.05"></div>
+          <div class="field col" id="colorPinsField"><label>Colour pins <i class="tip" title="Tell the AI the true colour of something: a costume, a saree, a car. Render a preview, click Pin a colour, then click the object in the preview (or drag a box around it, best for clothes, so only the garment is chosen and not the whole person), then pick its colour and give it a name (e.g. Hero's shirt). In other shots, click the same object and choose that name: it gets exactly the same colour, and changing a named colour changes it everywhere. The GPU worker finds that object (SAM 2) and keeps it that colour for its whole shot, also when it moves. Brightness and detail still come from the film.">?</i>
+            <span class="muted small" id="pinNote"></span></label>
+            <div class="row gap wrap"><button class="btn ghost" id="pinBtn" type="button">📍 Pin a colour</button>
+              <input type="color" id="pinColor" class="offscreen" value="#2a4d9b" tabindex="-1" aria-hidden="true"></div>
+            <div class="pinmenu" id="pinMenu" hidden></div>
+            <div class="pinlist" id="pinList"></div></div>
+        </details>
+
+        <details class="group" open>
+          <summary>Cleanup <em>noise, compression, interlacing, dust</em></summary>
+          <div class="field"><label>Deinterlace <i class="tip" title="Removes the comb-like lines of analog/TV video. Auto uses the scan result.">?</i> <span class="muted small" id="deintNote"></span></label>
+            <div class="seg" data-k="deinterlace"><button data-v="auto">Auto</button><button data-v="on">On</button><button data-v="off">Off</button></div></div>
+          <div class="field"><label>Remove black borders <i class="tip" title="Crops letterbox bars and VHS head-switching noise found during the scan.">?</i></label>
+            <label class="switch"><input type="checkbox" data-k="autoCrop"><span></span></label></div>
+          <div class="field"><label>Trim VHS edge noise <i class="tip" title="Removes the jittery head-switching band at the bottom of VHS/Video8 tapes and the ragged left/right edges (about 2.5% bottom, 1.5% sides).">?</i></label>
+            <label class="switch"><input type="checkbox" data-k="edgeTrim"><span></span></label></div>
+          <div class="field"><label>Stabilise shaky footage <i class="tip" title="Camera stabilisation for handheld camcorder and wobbly tape footage. Removes jitter but keeps deliberate pans. Normal handles shakes up to 16 px; Strong up to 48 px for very shaky footage. Zooms in slightly (3% Normal, 5% Strong) to hide the moving edges; the preview shows that zoom.">?</i></label>
+            <div class="seg" data-k="stabilize"><button data-v="0">Off</button><button data-v="1">Normal</button><button data-v="2">Strong</button></div></div>
+          <div class="field slider"><label>Colour bleed fix <output data-o="chromaShift"></output> <i class="tip" title="On VHS and old broadcasts the colour often sits a few pixels to the right of the picture (red/blue fringes). Move it back until edges look clean in the 100% preview.">?</i></label>
+            <input type="range" data-k="chromaShift" min="-10" max="10" step="1"></div>
+          <div class="field"><label>Compression artifacts <i class="tip" title="Smooths 8×8 MPEG/JPEG blocking and mosquito noise around edges.">?</i></label>
+            <div class="seg" data-k="deblock"><button data-v="0">Off</button><button data-v="1">Normal</button><button data-v="2">Strong</button></div></div>
+          <div class="field"><label>Noise reduction <i class="tip" title="Spatial + temporal denoise. Colour noise is reduced harder than detail.">?</i></label>
+            <div class="seg" data-k="denoise"><button data-v="0">Off</button><button data-v="1">Light</button><button data-v="2">Medium</button><button data-v="3">Strong</button></div></div>
+          <div class="field"><label>Dust &amp; speckle cleanup <i class="tip" title="Removes single-frame specks and dirt from film. With the NVIDIA GPU worker it is motion-compensated: only the specks are repaired, moving edges, film grain and real flashes stay untouched. On this computer it is a plain 3-frame median, which also softens fast motion and removes one-frame flashes: leave it off for modern footage.">?</i></label>
+            <label class="switch"><input type="checkbox" data-k="dust"><span></span></label></div>
+          <div class="field"><label>Brightness flicker (old film) <i class="tip" title="Evens out the frame-to-frame exposure pulsing of old film prints and early cameras.">?</i></label>
+            <label class="switch"><input type="checkbox" data-k="brightnessFlicker"><span></span></label></div>
+        </details>
+
+        <details class="group" open>
+          <summary>Colour <em>faded prints, colour casts, palette</em></summary>
+          <div class="field"><label>Fade &amp; colour-cast repair <i class="tip" title="Per-channel auto levels smoothed over time: restores contrast of faded film and removes red/yellow casts.">?</i></label>
+            <div class="seg" data-k="colorFix"><button data-v="0">Off</button><button data-v="1">Gentle</button><button data-v="2">Full</button></div></div>
+          <div class="field slider"><label>Saturation <output data-o="saturation"></output></label><input type="range" data-k="saturation" min="0.5" max="1.6" step="0.01"></div>
+          <div class="field slider"><label>Contrast <output data-o="contrast"></output></label><input type="range" data-k="contrast" min="0.7" max="1.4" step="0.01"></div>
+          <div class="field slider"><label>Brightness <output data-o="brightness"></output></label><input type="range" data-k="brightness" min="-0.15" max="0.15" step="0.005"></div>
+          <div class="field slider"><label>Gamma (mid-tones) <output data-o="gamma"></output></label><input type="range" data-k="gamma" min="0.7" max="1.4" step="0.01"></div>
+          <p class="note">SD sources are converted from the BT.601 to the BT.709 colour standard automatically, so skin tones stay correct on 4K screens.</p>
+        </details>
+
+        <details class="group" open>
+          <summary>Detail &amp; texture <em>edges, grain, shimmer</em></summary>
+          <div class="field"><label>AI shimmer reduction <i class="tip" title="AI upscalers work one frame at a time, so fine textures (grass, hair, grain) can 'boil'. This settles them across neighbouring frames without blurring motion.">?</i></label>
+            <div class="seg" data-k="shimmer"><button data-v="0">Off</button><button data-v="1">Normal</button><button data-v="2">Strong</button></div></div>
+          <div class="field slider"><label>Edge sharpening <output data-o="sharpen"></output></label><input type="range" data-k="sharpen" min="0" max="1" step="0.05"></div>
+          <div class="field"><label>Natural grain <i class="tip" title="A fine layer of grain hides the waxy, over-smoothed look and keeps film texture.">?</i></label>
+            <div class="seg" data-k="grain"><button data-v="0">None</button><button data-v="1">Fine</button><button data-v="2">Filmic</button></div></div>
+          <div class="field"><label>Motion <i class="tip" title="Doubles the frame rate of 24/25/30 fps footage by creating new in-between frames. With RIFE installed this uses AI interpolation (clean motion); otherwise a basic method that can warp fast action.">?</i></label>
+            <div class="seg" data-k="motion"><button data-v="original">Original fps</button><button data-v="smooth" id="smoothBtn">2× smooth</button></div></div>
+        </details>
+
+        <details class="group">
+          <summary>Sound <em>hiss, clicks</em></summary>
+          <div class="field"><label>Restore sound <i class="tip" title="Off keeps the original soundtrack exactly. Light lowers steady tape/optical hiss. Old film lowers hiss a little more and repairs isolated clicks. Both are mild on purpose: speech and music keep their timing (lip sync), loudness and tone. Heavy crackle is not removed. Applies to every audio track; MKV stores the restored sound lossless (FLAC). Listen to a test clip first.">?</i></label>
+            <div class="seg" data-k="audioClean"><button data-v="off">Off</button><button data-v="light">Light</button><button data-v="film">Old film</button></div></div>
+        </details>
+
+        <details class="group">
+          <summary>Output file <em>codec, quality, container</em></summary>
+          <div class="field col"><label>Video codec</label><div class="seg wrap" data-k="codec" id="codecs"></div></div>
+          <div class="field"><label>Quality</label>
+            <div class="seg" data-k="quality"><button data-v="archive">Archive</button><button data-v="high">High</button><button data-v="balanced">Balanced</button></div></div>
+          <div class="field"><label>Container <i class="tip" title="MKV keeps every audio track, subtitle and chapter untouched. MP4 is more compatible (audio converted to AAC, subtitles dropped).">?</i></label>
+            <div class="seg" data-k="container"><button data-v="mkv">MKV</button><button data-v="mp4">MP4</button></div></div>
+          <div class="field"><label>HDR10 output <i class="tip" title="Delivers an HDR10 file (BT.2020 / PQ) using the broadcast standard ITU-R BT.2408: picture white sits at 203 nits so it looks right on HDR TVs and in HDR libraries. Old footage was not filmed in HDR, so this does not invent extra highlights. Needs a 10-bit codec; previews stay SDR.">?</i> <span class="muted small" id="hdrNote"></span></label>
+            <label class="switch"><input type="checkbox" data-k="hdr" id="hdrToggle"><span></span></label></div>
+        </details>
+      </div>
+    </div>
+
+    <!-- Preview -->
+    <div class="card previewCard">
+      <div class="row between wrap gap">
+        <div>
+          <h2>Before / after</h2>
+          <p class="muted small">Render one frame with the current settings and drag the divider to compare. Use 100% zoom to inspect texture and edges.</p>
+        </div>
+        <div class="row gap wrap">
+          <label class="muted small timepick">Frame at <output id="timeOut">0:00</output>
+            <input type="range" id="timeRange" min="0" max="100" step="0.1" value="20"></label>
+          <button class="btn ghost" id="randomBtn" title="Pick a random moment">🎲</button>
+          <button class="btn" id="previewBtn">Render preview</button>
+        </div>
+      </div>
+      <div class="viewer" id="viewer">
+        <div class="placeholder" id="placeholder">No preview yet. Choose a moment and click <b>Render preview</b>.</div>
+        <div class="compare" id="compare" hidden>
+          <img id="imgBefore" alt="Original frame" draggable="false">
+          <img id="imgAfter" alt="Restored frame" draggable="false">
+          <div class="divider" id="divider"><span>⟷</span></div>
+          <div class="pinlayer" id="pinLayer"></div>
+          <div class="tag l">Original</div><div class="tag r" id="tagAfter">Revive</div>
+        </div>
+      </div>
+      <div class="row between wrap gap small muted" id="previewMeta" hidden>
+        <span id="previewInfo"></span>
+        <span class="row gap"><button class="link" id="zoomBtn">Zoom 100%</button><a class="link" id="openAfter" target="_blank">Open full-size image</a></span>
+      </div>
+    </div>
+
+    <!-- Action bar -->
+    <div class="actionbar card">
+      <div class="estimates" id="estimates"></div>
+      <div class="row gap wrap">
+        <button class="btn ghost" id="sampleBtn" title="Render 20 seconds from the selected moment as a real video">Render 20-second test clip</button>
+        <button class="btn primary" id="renderBtn">Restore full video</button>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ================= QUEUE ================= -->
+<section id="view-queue" hidden>
+  <div class="queue-head">
+    <h1>Render queue</h1>
+    <p class="muted">Several jobs run at once and share the machine fairly between users. Test clips always go first. Every job is cut into segments and progress is saved after each one, so you can pause, close the browser, or even restart the computer and carry on where it stopped.</p>
+  </div>
+  <div id="jobs"></div>
+</section>
+
+<!-- ================= USERS (admin) ================= -->
+<section id="view-users" hidden>
+  <div class="queue-head">
+    <h1>Users</h1>
+    <p class="muted">Everyone signs in with their own account and only sees their own videos and renders. Admins see everything and manage the GPU workers.</p>
+  </div>
+  <div class="layout2">
+    <div id="users"></div>
+    <form class="card addworker" id="addUser" autocomplete="off">
+      <h2>Add a user</h2>
+      <label>Username <input name="username" required minlength="3" maxlength="32" placeholder="e.g. priya"></label>
+      <label>Temporary password <input name="password" type="password" required minlength="8" placeholder="at least 8 characters"></label>
+      <label class="inline"><input type="checkbox" name="admin"> Make admin</label>
+      <button class="btn primary" type="submit">Add user</button>
+      <p class="muted small">Share the password privately. They can change it from their menu after signing in.</p>
+    </form>
+  </div>
+</section>
+
+<!-- ================= GPU WORKERS ================= -->
+<section id="view-workers" hidden>
+  <div class="queue-head">
+    <h1>GPU workers</h1>
+    <p class="muted">The heaviest AI models (SeedVR2, Real-ESRGAN, HAT, DAT…) need an NVIDIA GPU with 8–24&nbsp;GB of memory. Start the Revive GPU worker on any such machine: a rented cloud GPU, a gaming PC or a lab computer. Then add it here. This computer still does the cleanup and colour work and builds the final file. Workers only do the AI upscale, and segments are shared across every worker you add.</p>
+  </div>
+  <div class="layout2">
+    <div>
+      <div id="workers"></div>
+      <button class="btn ghost" id="refreshWorkers">Re-check all workers</button>
+    </div>
+    <form class="card addworker" id="addWorker" autocomplete="off">
+      <h2>Add a worker</h2>
+      <label>Name <input name="name" placeholder="e.g. Cloud RTX 4090"></label>
+      <label>Address <input name="url" required placeholder="https://203.0.113.10:7860"></label>
+      <label>Token <input name="token" required type="password" placeholder="printed by the worker setup script"></label>
+      <label>Certificate fingerprint <input name="fingerprint" placeholder="AB:CD:12:… printed when the worker starts" spellcheck="false"></label>
+      <p class="muted small" style="margin-top:-4px">Encrypts the connection and makes sure you are talking to <b>your</b> worker. Leave empty only for a worker behind a normal HTTPS certificate.</p>
+      <button class="btn primary" type="submit">Connect</button>
+      <details class="howto">
+        <summary>How do I start a worker?</summary>
+        <ol>
+          <li>Copy the <code>gpu-worker</code> folder to the NVIDIA machine.</li>
+          <li><b>Windows PC:</b> <code>powershell -ExecutionPolicy Bypass -File setup-windows.ps1</code>, then run <code>start-worker.bat</code>.</li>
+          <li><b>Linux / cloud:</b> <code>bash setup-linux.sh</code>, then <code>./start-worker.sh</code>. Or use Docker: <code>docker run --gpus all -p 7860:7860 -e WORKER_TOKEN=… revive4k-worker</code>.</li>
+          <li>Add <code>--seedvr2</code> (Linux) or <code>-SeedVR2</code> (Windows) to the setup command for SeedVR2. It needs 16&nbsp;GB+ of GPU memory.</li>
+          <li>Paste the address and token printed by the setup script here.</li>
+        </ol>
+      </details>
+    </form>
+  </div>
+</section>
+</main>
+<footer class="sitefoot">
+  <span>© <span data-year>2026</span> Revive</span>
+  <a href="/faq.html" target="_blank" rel="noopener">FAQ</a><a href="/terms.html" target="_blank" rel="noopener">Terms</a><a href="/privacy.html" target="_blank" rel="noopener">Privacy</a>
+  <span data-contact-wrap hidden>Contact: <a data-contact></a></span>
+</footer>
+
+<div class="toast" id="toast" hidden></div>
+<script src="/geometry.js"></script>
+<script src="/app.js"></script>
+<script src="/site.js"></script>
+</body>
+</html>

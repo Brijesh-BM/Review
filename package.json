@@ -1,0 +1,15 @@
+{
+  "name": "revive4k",
+  "version": "1.0.0",
+  "description": "Restore and upscale old, low-quality videos (film, VHS, DVD, early digital) up to 4K, built for full-length movies.",
+  "main": "server.js",
+  "private": true,
+  "scripts": {
+    "start": "node server.js",
+    "install-ai": "powershell -ExecutionPolicy Bypass -File scripts/install-ai-engine.ps1"
+  },
+  "engines": {
+    "node": ">=18.15"
+  },
+  "license": "MIT"
+}

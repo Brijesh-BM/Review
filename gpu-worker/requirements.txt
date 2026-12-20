@@ -1,0 +1,14 @@
+# Install PyTorch with CUDA first (see README), then: pip install -r requirements.txt
+fastapi>=0.110
+uvicorn>=0.29
+spandrel>=0.4
+# black-and-white colourisation (DDColor). colorize.py uses its DDColor colour-space helpers: keep within 0.2.x
+spandrel_extra_arches>=0.2,<0.3
+# colour pins: SAM 2.1 (Apache-2.0) finds and follows each pinned object
+transformers>=4.56
+numpy>=1.26
+# face restoration (GFPGAN): face detection, alignment and blending
+facexlib>=0.3
+opencv-python-headless>=4.8
+# encrypted connection to Revive (self-signed certificate, pinned by fingerprint)
+cryptography>=42

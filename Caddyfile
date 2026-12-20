@@ -1,0 +1,20 @@
+# Caddy gets and renews the HTTPS certificate for {$DOMAIN} automatically.
+{$DOMAIN} {
+	encode zstd gzip
+
+	# Uploads arrive in 16 MB chunks; allow a little headroom, refuse anything bigger.
+	request_body {
+		max_size 32MB
+	}
+
+	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
+
+	reverse_proxy revive4k:4000 {
+		# stream progress and large downloads without buffering
+		flush_interval -1
+		transport http {
+			read_timeout 1h
+			write_timeout 1h
+		}
+	}
+}

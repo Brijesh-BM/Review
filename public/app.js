@@ -1,0 +1,1165 @@
+'use strict';
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+const S = { sys: null, presets: null, upload: null, settings: null, jobs: [], preview: null, uploading: null };
+const NUMERIC = ['deblock', 'denoise', 'colorFix', 'grain', 'saturation', 'contrast', 'brightness', 'gamma', 'sharpen', 'shimmer', 'aiStrength', 'faceRestore', 'stabilize', 'chromaShift', 'colorAmount'];
+
+// ---------- helpers ----------
+async function api(path, opts = {}) {
+  const init = { method: opts.method || 'GET', headers: {}, signal: opts.signal };
+  if (opts.body !== undefined) {
+    if (opts.raw) init.body = opts.body;
+    else { init.body = JSON.stringify(opts.body); init.headers['Content-Type'] = 'application/json'; }
+  }
+  const r = await fetch(path, init);
+  const data = await r.json().catch(() => ({}));
+  if (r.status === 401 && !path.startsWith('/api/auth/') && S.user) { S.user = null; showAuth({ setup: false, expired: true }); }
+  if (!r.ok) throw Object.assign(new Error(data.error || `Request failed (${r.status})`), { status: r.status });
+  return data;
+}
+let toastTimer;
+function toast(msg, bad = false) {
+  const t = $('#toast');
+  t.textContent = msg;
+  t.className = 'toast' + (bad ? ' bad' : '');
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (t.hidden = true), bad ? 7000 : 3500);
+}
+function fmtBytes(b) {
+  if (b == null) return '–';
+  const u = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let i = 0;
+  while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; }
+  return `${b.toFixed(b >= 100 || i === 0 ? 0 : 1)} ${u[i]}`;
+}
+function fmtClock(sec) {
+  sec = Math.max(0, Math.round(sec || 0));
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+  return h ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`;
+}
+function fmtDuration(sec) {
+  if (sec == null || !isFinite(sec)) return '–';
+  sec = Math.round(sec);
+  const d = Math.floor(sec / 86400), h = Math.floor((sec % 86400) / 3600), m = Math.floor((sec % 3600) / 60);
+  if (d) return `${d}d ${h}h`;
+  if (h) return `${h}h ${m}m`;
+  if (m) return `${m}m`;
+  return `${sec}s`;
+}
+const round2 = (x) => Math.max(2, Math.round(x / 2) * 2);
+
+// ---------- boot ----------
+async function boot() {
+  const st = await api('/api/auth/state');
+  bindAuth();
+  if (!st.user) return showAuth(st);
+  return startApp(st.user);
+}
+
+let appStarted = false;
+async function startApp(user) {
+  S.user = user;
+  S.prevStatus = null; // the job watcher starts fresh for whoever signs in
+  $('#view-auth').hidden = true;
+  $('#app').hidden = false;
+  $('.tabs').hidden = false;
+  $('#enginePill').hidden = false;
+  $('#userMenu').hidden = false;
+  $('#userName').textContent = user.username;
+  $('#userAvatar').textContent = user.username[0];
+  const admin = user.role === 'admin';
+  $('#menuUsers').hidden = !admin;
+  $('.tab[data-view="workers"]').hidden = !admin; // GPU workers are shared; admins manage them
+  [S.presets, S.sys] = await Promise.all([api('/api/presets'), api('/api/system')]);
+  updatePill();
+  if (!appStarted) { bindStatic(); pollJobs(); appStarted = true; }
+  const startHash = location.hash; // read before showView tidies the address
+  showView('studio');
+  $('#workspace').hidden = true;
+  $('#intro').hidden = false;
+  await refreshRecent();
+  if (admin) loadWorkers();
+  const m = /^#v=([a-f0-9]{16})$/.exec(location.hash);
+  if (m) api(`/api/uploads/${m[1]}`).then((u) => u.complete && openUpload(u)).catch(() => history.replaceState(null, '', '/'));
+  else if (startHash === '#queue') showView('queue');
+  else if (startHash === '#workers' && admin) showView('workers');
+}
+
+// ---------- accounts ----------
+function showAuth(st) {
+  S.user = null;
+  $('#app').hidden = true;
+  $('.tabs').hidden = true;
+  $('#enginePill').hidden = true;
+  $('#userMenu').hidden = true;
+  $('#view-auth').hidden = false;
+  const setup = !!st.setup;
+  S.authMode = setup ? 'setup' : 'login';
+  $('#authTitle').textContent = setup ? 'Create the admin account' : 'Sign in';
+  $('#authHint').textContent = setup
+    ? 'First start: this account manages Revive, its users and GPU workers. Existing videos and renders will belong to it.'
+    : st.expired ? 'Your session ended. Please sign in again.' : 'Sign in to restore your videos.';
+  $('#authConfirmWrap').hidden = !setup;
+  $('#authCodeWrap').hidden = !st.codeRequired;
+  $('#authForm').code.required = !!st.codeRequired;
+  if (st.codeRequired) $('#authHint').textContent += ' Enter the one-time setup code shown in the server window or log.';
+  $('#authForm').password.autocomplete = setup ? 'new-password' : 'current-password';
+  $('#authSubmit').textContent = setup ? 'Create account' : 'Sign in';
+  $('#authErr').hidden = true;
+  $('#authForm').username.focus();
+}
+
+let authBound = false;
+function bindAuth() {
+  if (authBound) return;
+  authBound = true;
+  $('#authForm').onsubmit = async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    const err = $('#authErr');
+    err.hidden = true;
+    if (S.authMode === 'setup' && f.password.value !== f.confirm.value) {
+      err.textContent = 'The two passwords do not match.';
+      err.hidden = false;
+      return;
+    }
+    const btn = $('#authSubmit');
+    btn.disabled = true;
+    try {
+      const r = await api(S.authMode === 'setup' ? '/api/auth/setup' : '/api/auth/login', {
+        method: 'POST', body: { username: f.username.value, password: f.password.value, code: f.code.value },
+      });
+      f.reset();
+      await startApp(r.user);
+    } catch (ex) {
+      err.textContent = ex.message;
+      err.hidden = false;
+    } finally {
+      btn.disabled = false;
+    }
+  };
+  $('#userBtn').onclick = (e) => { e.stopPropagation(); $('#userDrop').hidden = !$('#userDrop').hidden; };
+  document.addEventListener('click', () => ($('#userDrop').hidden = true));
+  $$('#userDrop [data-menu]').forEach((b) => (b.onclick = async () => {
+    $('#userDrop').hidden = true;
+    if (b.dataset.menu === 'logout') {
+      await api('/api/auth/logout', { method: 'POST' }).catch(() => {});
+      showAuth({ setup: false });
+    } else if (b.dataset.menu === 'alerts') {
+      alertsDialog();
+    } else if (b.dataset.menu === 'users') {
+      showView('users');
+    } else {
+      const v = await passwordDialog('Change your password', true);
+      if (!v) return;
+      try {
+        await api('/api/auth/password', { method: 'POST', body: { current: v.current, password: v.password } });
+        toast('Password changed. Other devices have been signed out.');
+      } catch (ex) { toast(ex.message, true); }
+    }
+  }));
+  $('#addUser').onsubmit = async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    try {
+      await api('/api/users', { method: 'POST', body: { username: f.username.value, password: f.password.value, role: f.admin.checked ? 'admin' : 'user' } });
+      toast(`User ${f.username.value} added.`);
+      f.reset();
+      loadUsers();
+    } catch (ex) { toast(ex.message, true); }
+  };
+}
+
+/** Small modal for a new password (optionally asking for the current one). Resolves null on cancel. */
+function passwordDialog(title, askCurrent) {
+  return new Promise((resolve) => {
+    const d = document.createElement('dialog');
+    d.className = 'card dlg';
+    d.innerHTML = `<form method="dialog" class="authcard" style="padding:0;width:min(360px,80vw)">
+      <h2>${esc(title)}</h2>
+      ${askCurrent ? '<label>Current password <input name="current" type="password" autocomplete="current-password" required></label>' : ''}
+      <label>New password <input name="password" type="password" autocomplete="new-password" required minlength="8"></label>
+      <label>Confirm new password <input name="confirm" type="password" autocomplete="new-password" required minlength="8"></label>
+      <p class="autherr" hidden></p>
+      <div class="row gap" style="margin-top:18px"><button class="btn ghost" value="cancel" formnovalidate>Cancel</button><button class="btn primary" value="ok">Save</button></div>
+    </form>`;
+    document.body.appendChild(d);
+    const f = $('form', d);
+    f.onsubmit = (e) => {
+      if (e.submitter && e.submitter.value === 'cancel') return;
+      if (f.password.value !== f.confirm.value) {
+        e.preventDefault();
+        const er = $('.autherr', d);
+        er.textContent = 'The two passwords do not match.';
+        er.hidden = false;
+      }
+    };
+    d.onclose = () => {
+      const okd = d.returnValue === 'ok';
+      resolve(okd ? { current: askCurrent ? f.current.value : undefined, password: f.password.value } : null);
+      d.remove();
+    };
+    d.showModal();
+  });
+}
+
+async function loadUsers() {
+  let list;
+  try { list = await api('/api/users'); } catch (e) { return toast(e.message, true); }
+  $('#users').innerHTML = list.map((u) => `
+    <div class="card worker useritem" data-id="${u.id}">
+      <div class="row gap"><span class="avatar">${esc(u.username[0])}</span><div><h3>${esc(u.username)}${u.id === S.user.id ? ' <span class="owner">you</span>' : ''}</h3>
+        <span class="muted small">${u.role === 'admin' ? 'Admin' : 'User'} · since ${new Date(u.createdAt).toLocaleDateString()}</span></div></div>
+      <div class="row gap"><button class="btn ghost" data-uact="reset">Reset password</button>
+        ${u.id === S.user.id ? '' : '<button class="btn ghost danger" data-uact="delete">Remove</button>'}</div>
+    </div>`).join('');
+  $$('#users [data-uact]').forEach((b) => (b.onclick = async () => {
+    const el = b.closest('[data-id]');
+    const name = $('h3', el).firstChild.textContent;
+    try {
+      if (b.dataset.uact === 'delete') {
+        if (!confirm(`Remove ${name}? They are signed out at once. Their videos and renders stay (admins can still see them).`)) return;
+        await api(`/api/users/${el.dataset.id}`, { method: 'DELETE' });
+        toast(`${name} removed.`);
+      } else {
+        const v = await passwordDialog(`New password for ${name}`, false);
+        if (!v) return;
+        await api(`/api/users/${el.dataset.id}/password`, { method: 'POST', body: { password: v.password } });
+        toast(`Password reset. ${name} has been signed out everywhere.`);
+      }
+      loadUsers();
+    } catch (e) { toast(e.message, true); }
+  }));
+}
+
+
+function updatePill() {
+  const pill = $('#enginePill');
+  const r = S.sys.remote;
+  if (r.workers) { pill.textContent = `● ${r.workers} GPU worker${r.workers > 1 ? 's' : ''} online`; pill.className = 'pill ok'; pill.title = r.gpus.join(', '); }
+  else if (S.sys.ai.available) { pill.textContent = '● Local AI engine ready'; pill.className = 'pill ok'; pill.title = 'Real-ESRGAN models: ' + S.sys.ai.models.join(', '); }
+  else { pill.textContent = '● Classic engine only'; pill.className = 'pill warn'; pill.title = 'Install the AI engine: run scripts\\install-ai-engine.ps1, then restart the server.'; }
+}
+
+function showView(v) {
+  $$('.tab').forEach((t) => t.classList.toggle('active', t.dataset.view === v));
+  $('#view-studio').hidden = v !== 'studio';
+  $('#view-queue').hidden = v !== 'queue';
+  $('#view-workers').hidden = v !== 'workers';
+  $('#view-users').hidden = v !== 'users';
+  if (v === 'users') loadUsers();
+  if (v === 'queue') renderJobs(true);
+  if (v === 'workers') loadWorkers();
+  const h = v === 'queue' || v === 'workers' ? '#' + v : '';
+  if ((h || /^#(queue|workers)$/.test(location.hash)) && location.hash !== h) history.replaceState(null, '', '/' + h);
+}
+
+// ---------- GPU workers ----------
+async function loadWorkers(list) {
+  try {
+    list = list || (await api('/api/workers'));
+    S.sys = await api('/api/system');
+  } catch { return; }
+  updatePill();
+  $('#workerCount').textContent = S.sys.remote.workers || '';
+  if (S.upload && !$('#workspace').hidden) { renderChoices(); syncControls(); }
+  const box = $('#workers');
+  if (!list.length) {
+    box.innerHTML = '<div class="card empty">No GPU workers yet. Start the worker on an NVIDIA machine and connect it with the form.</div>';
+    return;
+  }
+  box.innerHTML = list.map((w) => {
+    const i = w.info;
+    const gpus = i ? (i.gpus.length ? i.gpus.map((g) => `<span class="chip gpu">${esc(g.name)} · ${g.vram_gb} GB</span>`).join('') : `<span class="chip">No CUDA GPU: running on ${esc(i.device.toUpperCase())} (testing only)</span>`) : '';
+    const models = i ? [
+      ...i.engines.seedvr2.models.map((m) => `<span class="chip">${esc(m.label)}</span>`),
+      ...i.engines.spandrel.models.map((m) => `<span class="chip ${m.installed ? '' : 'off'}" title="${m.installed ? 'Installed' : 'Downloads automatically on first use'}">${esc(m.label)}</span>`),
+    ].join('') : '';
+    // The optional stages this worker can run: a missing one means old worker files or a missing package there.
+    const feat = (on, label, missing) => `<span class="chip ${on ? 'gpu' : 'off'}" title="${on ? 'Ready' : esc(missing)}">${on ? '' : '✕ '}${label}</span>`;
+    const c = i && i.engines.colorize, d = i && i.engines.dust;
+    const stages = i ? [
+      feat(c && c.available, `Colourise${c && c.available && c.temporal === 'flow' ? ' · motion-tracked' : ''}`, 'Colourisation is not available on this worker: update its files and run pip install -r requirements.txt'),
+      feat(c && c.pins, 'Colour pins', 'Colour pins need SAM 2: copy the new worker files and pip install "transformers>=4.56"'),
+      feat(d && d.available, 'Dust repair', 'Dust repair needs the new worker files (dust.py) and torchvision'),
+    ].join('') : '';
+    return `<div class="card worker" data-id="${w.id}">
+      <div class="row between"><div class="row"><span class="dot ${w.online ? 'on' : ''}"></span><div><h3>${esc(w.name)}</h3><code>${esc(w.url)}</code></div></div>
+      <div class="row"><span class="muted small">${w.online ? `${w.active} segment${w.active === 1 ? '' : 's'} in flight` : 'offline'}</span>
+      <button class="btn ghost" data-wact="test">Test</button><button class="btn ghost danger" data-wact="remove">Remove</button></div></div>
+      <div class="chips">${w.encryption === 'pinned' ? '<span class="chip gpu" title="Encrypted; only this exact certificate is trusted">🔒 Encrypted · certificate pinned</span>' : w.encryption === 'https' ? '<span class="chip gpu">🔒 Encrypted (HTTPS)</span>' : '<span class="chip warn" title="Video and token travel unencrypted. Use the https address and fingerprint the worker prints.">⚠ Not encrypted</span>'}</div>
+      ${i ? `<div class="chips">${gpus}${i.engines.seedvr2.available ? '<span class="chip gpu">SeedVR2 ready</span>' : '<span class="chip off">SeedVR2 not installed</span>'}</div><div class="chips">${stages}</div><div class="chips">${models}</div>` : ''}
+      ${w.error ? `<div class="err">${esc(w.error)}</div>` : ''}
+    </div>`;
+  }).join('');
+  $$('#workers .worker').forEach((el) => $$('[data-wact]', el).forEach((b) => (b.onclick = async () => {
+    try {
+      if (b.dataset.wact === 'remove') {
+        if (!confirm('Remove this GPU worker from Revive? (The worker machine itself is not touched.)')) return;
+        await api(`/api/workers/${el.dataset.id}`, { method: 'DELETE' });
+      } else {
+        b.disabled = true;
+        b.innerHTML = '<span class="spinner"></span>Testing';
+        const w = await api(`/api/workers/${el.dataset.id}/test`, { method: 'POST' });
+        toast(w.online ? 'Worker is online.' : w.error, !w.online);
+      }
+      loadWorkers();
+    } catch (e) { toast(e.message, true); }
+  })));
+}
+
+async function addWorker(e) {
+  e.preventDefault();
+  const f = e.target;
+  const btn = $('button[type=submit]', f);
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spinner"></span>Connecting…';
+  try {
+    const w = await api('/api/workers', { method: 'POST', body: { name: f.name.value, url: f.url.value, token: f.token.value, fingerprint: f.fingerprint.value } });
+    if (w.online) { toast('Worker connected.'); f.reset(); } else toast('Saved, but the worker did not answer: ' + w.error, true);
+    loadWorkers();
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Connect';
+  }
+}
+
+function bindStatic() {
+  $$('.tab[data-view]').forEach((t) => (t.onclick = () => showView(t.dataset.view))); // the Images tab is a link
+  const drop = $('#drop');
+  const input = $('#fileInput');
+  input.onchange = () => input.files[0] && startUpload(input.files[0]);
+  drop.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); input.click(); } });
+  ['dragenter', 'dragover'].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add('over'); }));
+  ['dragleave', 'drop'].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.remove('over'); }));
+  drop.addEventListener('drop', (e) => { const f = e.dataTransfer.files[0]; if (f) startUpload(f); });
+  $('#upCancel').onclick = () => S.uploading && S.uploading.abort();
+  $('#backBtn').onclick = () => { $('#workspace').hidden = true; $('#intro').hidden = false; history.replaceState(null, '', '/'); refreshRecent(); };
+  $('#previewBtn').onclick = renderPreview;
+  $('#randomBtn').onclick = () => { $('#timeRange').value = (5 + Math.random() * 90).toFixed(1); updateTime(); renderPreview(); };
+  $('#timeRange').oninput = updateTime;
+  $('#sampleBtn').onclick = () => submitJob(true);
+  $('#renderBtn').onclick = () => submitJob(false);
+  $('#zoomBtn').onclick = () => { const v = $('#viewer'); v.classList.toggle('zoom'); $('#zoomBtn').textContent = v.classList.contains('zoom') ? 'Fit to width' : 'Zoom 100%'; };
+  bindCompare();
+  bindControls();
+  $('#addWorker').onsubmit = addWorker;
+  $('#refreshWorkers').onclick = async () => { try { loadWorkers(await api('/api/workers/refresh', { method: 'POST' })); toast('Workers re-checked.'); } catch (e) { toast(e.message, true); } };
+}
+
+// ---------- upload (chunked + resumable) ----------
+async function startUpload(file) {
+  if (S.uploading) return toast('An upload is already running.');
+  const ctrl = new AbortController();
+  S.uploading = ctrl;
+  const card = $('#uploadCard');
+  card.hidden = false;
+  $('#upName').textContent = file.name;
+  $('#upDetail').textContent = 'Preparing…';
+  const key = `revive4k:${file.name}:${file.size}:${file.lastModified}`;
+  try {
+    let status = null;
+    const known = localStorage.getItem(key);
+    if (known) status = await api(`/api/uploads/${known}`).catch(() => null);
+    if (!status) {
+      status = await api('/api/uploads', { method: 'POST', body: { name: file.name, size: file.size } });
+      localStorage.setItem(key, status.id);
+    }
+    if (!status.complete) {
+      const cs = status.chunkSize;
+      const received = status.received ? status.received.split('').map(Number) : new Array(status.chunks).fill(0);
+      const todo = received.map((r, i) => (r ? -1 : i)).filter((i) => i >= 0);
+      let doneBytes = received.reduce((a, r, i) => a + (r ? Math.min(cs, file.size - i * cs) : 0), 0);
+      const t0 = Date.now();
+      const startBytes = doneBytes;
+      if (startBytes > 0) toast('Resuming previous upload…');
+      const show = () => {
+        const pct = (doneBytes / file.size) * 100;
+        $('#upBar').style.width = pct.toFixed(1) + '%';
+        $('#upPct').textContent = pct.toFixed(1) + '%';
+        const rate = (doneBytes - startBytes) / Math.max(0.5, (Date.now() - t0) / 1000);
+        const eta = rate > 0 ? (file.size - doneBytes) / rate : null;
+        $('#upDetail').textContent = `${fmtBytes(doneBytes)} of ${fmtBytes(file.size)} · ${fmtBytes(rate)}/s · ${eta != null ? fmtDuration(eta) + ' left' : ''}`;
+      };
+      show();
+      let next = 0;
+      const worker = async () => {
+        while (next < todo.length) {
+          const idx = todo[next++];
+          const blob = file.slice(idx * cs, Math.min(file.size, (idx + 1) * cs));
+          for (let attempt = 1; ; attempt++) {
+            try {
+              await api(`/api/uploads/${status.id}/chunks/${idx}`, { method: 'PUT', body: blob, raw: true, signal: ctrl.signal });
+              break;
+            } catch (e) {
+              if (ctrl.signal.aborted || attempt >= 5) throw e;
+              await new Promise((r) => setTimeout(r, 1000 * attempt));
+            }
+          }
+          doneBytes += blob.size;
+          show();
+        }
+      };
+      await Promise.all([worker(), worker(), worker()]);
+    }
+    $('#upDetail').innerHTML = '<span class="spinner"></span>Scanning the video: format, interlacing, borders…';
+    $('#upPct').textContent = '100%';
+    $('#upBar').style.width = '100%';
+    const done = await api(`/api/uploads/${status.id}/complete`, { method: 'POST' });
+    card.hidden = true;
+    openUpload(done);
+  } catch (e) {
+    if (ctrl.signal.aborted) { toast('Upload paused. Choose the same file again to resume.'); card.hidden = true; }
+    else { toast(e.message, true); $('#upDetail').textContent = 'Failed: ' + e.message; }
+  } finally {
+    S.uploading = null;
+    $('#fileInput').value = '';
+  }
+}
+
+async function refreshRecent() {
+  const list = await api('/api/uploads').catch(() => []);
+  const ready = list.filter((u) => u.complete);
+  $('#recentWrap').hidden = !ready.length;
+  $('#recent').innerHTML = ready.map((u) => `
+    <div class="vid" data-id="${u.id}" role="button" tabindex="0">
+      <div class="ic">🎬</div>
+      <div class="t"><b title="${esc(u.name)}">${esc(u.name)}</b>${u.ownerName && u.owner !== S.user.id ? `<span class="owner">${esc(u.ownerName)}</span>` : ""}
+      <span>${u.info.width}×${u.info.height} · ${fmtClock(u.info.duration)} · ${fmtBytes(u.size)}</span></div>
+      <button class="x" data-del="${u.id}" title="Delete this video from the server">✕</button>
+    </div>`).join('');
+  $$('#recent .vid').forEach((el) => {
+    el.onclick = async (e) => {
+      if (e.target.dataset.del) {
+        e.stopPropagation();
+        if (!confirm('Delete this uploaded video from the server? Rendered outputs stay in the queue.')) return;
+        try { await api(`/api/uploads/${e.target.dataset.del}`, { method: 'DELETE' }); refreshRecent(); } catch (err) { toast(err.message, true); }
+        return;
+      }
+      openUpload(await api(`/api/uploads/${el.dataset.id}`));
+    };
+  });
+}
+
+// ---------- workspace ----------
+function openUpload(u) {
+  S.upload = u;
+  S.preview = null;
+  history.replaceState(null, '', `#v=${u.id}`);
+  const rec = u.analysis.recommended || 'dvd';
+  S.settings = { ...S.presets.defaults, ...S.presets.profiles[rec].settings, profile: rec };
+  if (S.sys.remote.workers) S.settings.engine = 'remote'; // best quality when an NVIDIA worker is online
+  else if (!S.sys.ai.available) S.settings.engine = 'classic';
+  if (!S.sys.encoders[S.settings.codec]) S.settings.codec = Object.keys(S.sys.encoders).find((k) => S.sys.encoders[k]) || 'h264';
+  // Never "upscale" to a resolution at or below the source.
+  if (u.info.height >= 1080 && S.settings.target === '1080') S.settings.target = '2160';
+  $('#intro').hidden = true;
+  $('#workspace').hidden = false;
+  $('#compare').hidden = true;
+  $('#placeholder').hidden = false;
+  $('#previewMeta').hidden = true;
+  $('#timeRange').value = 20;
+  updateTime();
+  renderSource();
+  renderChoices();
+  syncControls();
+  window.scrollTo({ top: 0 });
+}
+
+function renderSource() {
+  const { info, analysis, name, size } = S.upload;
+  const dar = info.dar;
+  const darName = Math.abs(dar - 4 / 3) < 0.04 ? '4:3' : Math.abs(dar - 16 / 9) < 0.05 ? '16:9' : Math.abs(dar - 2.35) < 0.08 ? '2.35:1' : dar.toFixed(2) + ':1';
+  const findings = [];
+  if (analysis.monochrome) {
+    findings.push(['🎨', 'Black-and-white film', S.sys.remote.colorize
+      ? 'Will be colourised automatically on the GPU worker, then upscaled.'
+      : 'Can be colourised once a GPU worker with colourisation is online.']);
+  }
+  findings.push(analysis.interlaced
+    ? ['〰️', 'Interlaced video detected', 'Comb lines will be removed (deinterlace).']
+    : ['✓', 'Progressive video', 'No interlacing found.']);
+  if (analysis.crop) findings.push(['▭', 'Black borders found', `Can crop to ${analysis.crop.w}×${analysis.crop.h}.`]);
+  if (info.sar && Math.abs(info.sar - 1) > 0.01) findings.push(['⇔', 'Non-square pixels', `Will be corrected to a true ${darName} picture.`]);
+  if (info.height <= 576) findings.push(['🎨', 'SD colour standard (BT.601)', 'Converted to BT.709 for 4K.']);
+  const bpp = info.bitrate / (info.width * info.height * info.fps);
+  if (bpp && bpp < 0.1) findings.push(['▦', 'Heavily compressed', `${(info.bitrate / 1e6).toFixed(1)} Mbps: expect blocking; artifact removal helps.`]);
+  // A small, re-compressed copy (web download) limits every step: say so before the user spends GPU hours.
+  if (Math.max(info.width, info.height) < 720) {
+    findings.push(['⚠', 'Low-resolution copy', `${info.width}×${info.height}: faces in wide shots are only a few pixels, so they stay soft, and colours are the AI's best guess. The best result comes from the best copy you can get (DVD, broadcast master, film scan).`]);
+  }
+  $('#sourceCard').innerHTML = `
+    <span class="badge">Source</span>
+    <h3 style="margin-top:10px">${esc(name)}</h3>
+    <div class="muted small">${fmtBytes(size)} · ${esc(info.container || '')}</div>
+    <dl class="spec">
+      <dt>Resolution</dt><dd>${info.width}×${info.height}</dd>
+      <dt>Picture shape</dt><dd>${darName}</dd>
+      <dt>Frame rate</dt><dd>${info.fps.toFixed(3).replace(/\.?0+$/, '')} fps</dd>
+      <dt>Duration</dt><dd>${fmtClock(info.duration)}</dd>
+      <dt>Frames</dt><dd>${info.totalFrames.toLocaleString()}</dd>
+      <dt>Codec</dt><dd>${esc(info.codec)} ${esc(info.pixFmt || '')}</dd>
+      <dt>Bitrate</dt><dd>${info.bitrate ? (info.bitrate / 1e6).toFixed(2) + ' Mbps' : '–'}</dd>
+      <dt>Audio</dt><dd>${info.audio.length ? info.audio.map((a) => esc(`${a.codec} ${a.channels}ch${a.lang ? ' ' + a.lang : ''}`)).join('<br>') : 'none'}</dd>
+      <dt>Subtitles</dt><dd>${info.subtitles.length || 'none'}</dd>
+    </dl>
+    <div class="small muted" style="margin-bottom:4px">Scan results</div>
+    ${findings.map(([i, b, s]) => `<div class="finding"><div>${i}</div><div><b>${b}</b><span>${s}</span></div></div>`).join('')}
+    <div class="finding"><div>★</div><div><b>Recommended: ${esc(S.presets.profiles[analysis.recommended].label)}</b><span>Based on format, interlacing and bitrate. Pick another profile if it fits better.</span></div></div>`;
+}
+
+function renderChoices() {
+  const P = S.presets;
+  const rec = S.upload.analysis.recommended;
+  $('#profiles').innerHTML = Object.entries(P.profiles).map(([k, p]) => `
+    <button class="profile" data-profile="${k}">
+      ${k === rec ? '<span class="badge rec">Suggested</span>' : ''}
+      <div class="ico">${p.icon}</div><b>${esc(p.label)}</b><span>${esc(p.desc)}</span>
+    </button>`).join('') + `
+    <button class="profile" data-profile="custom"><div class="ico">⚙️</div><b>Custom</b><span>Your own mix of the settings below.</span></button>`;
+  $$('#profiles .profile').forEach((b) => (b.onclick = () => applyProfile(b.dataset.profile)));
+
+  $('#targets').innerHTML = Object.entries(P.targets).map(([k, t]) => `
+    <button class="target" data-target="${k}"><b>${t.short}</b><span>${t.label}</span></button>`).join('');
+  $$('#targets .target').forEach((b) => (b.onclick = () => { S.settings.target = b.dataset.target; syncControls(); }));
+
+  $('#aiModels').innerHTML = Object.entries(P.aiModels).map(([k, m]) =>
+    `<button data-v="${k}" ${S.sys.ai.models.includes(k) ? '' : 'disabled'}>${esc(m.label)}<small>${esc(m.desc)}</small></button>`).join('');
+  $('#codecs').innerHTML = Object.entries(P.codecs).map(([k, c]) =>
+    `<button data-v="${k}" ${S.sys.encoders[k] ? '' : 'disabled title="Not available in your FFmpeg build / hardware"'}>${esc(c.label)}<small>${esc(c.desc)}</small></button>`).join('');
+  $('#smoothBtn').textContent = S.sys.rife && S.sys.rife.available ? '2× smooth (RIFE AI)' : '2× smooth (basic)';
+  const rm = S.sys.remote;
+  $('#remoteGpus').textContent = rm.gpus.length ? '· ' + rm.gpus.join(', ') : '';
+  $('#remoteModels').innerHTML = rm.models.map((m) =>
+    `<button data-rm="${esc(m.engine)}:${esc(m.id)}">${esc(m.label.split(':')[0])}<small>${esc(m.label.split(':').slice(1).join(':').trim() || m.id)}</small></button>`).join('');
+  $$('#remoteModels button').forEach((b) => (b.onclick = () => {
+    const [engine, ...id] = b.dataset.rm.split(':');
+    Object.assign(S.settings, { remoteEngine: engine, remoteModel: id.join(':') });
+    syncControls();
+  }));
+  $$('.engine').forEach((b) => {
+    const e = b.dataset.engine;
+    b.disabled = (e === 'ai' && !S.sys.ai.available) || (e === 'remote' && !rm.workers);
+    b.title = e === 'remote' && !rm.workers ? 'No GPU worker online: add one on the GPU workers page'
+      : e === 'ai' && b.disabled ? 'AI engine not installed: run scripts\\install-ai-engine.ps1 and restart the server' : '';
+    b.onclick = () => { S.settings.engine = e; syncControls(); };
+  });
+  if (S.settings.engine === 'remote' && !rm.workers) S.settings.engine = S.sys.ai.available ? 'ai' : 'classic';
+  bindSegs();
+}
+
+function applyProfile(name) {
+  if (name !== 'custom') {
+    const keep = ['target', 'engine', 'codec', 'quality', 'container', 'motion', 'remoteEngine', 'remoteModel', 'colorPins', 'audioClean'];
+    const kept = Object.fromEntries(keep.map((k) => [k, S.settings[k]]));
+    S.settings = { ...S.presets.defaults, ...S.presets.profiles[name].settings, ...kept };
+    if (!S.sys.ai.models.includes(S.settings.aiModel)) S.settings.aiModel = S.sys.ai.models[0] || S.settings.aiModel;
+  }
+  S.settings.profile = name;
+  syncControls();
+}
+
+function bindSegs() {
+  $$('.seg[data-k]').forEach((seg) => {
+    $$('button', seg).forEach((b) => {
+      b.onclick = () => {
+        const k = seg.dataset.k;
+        S.settings[k] = NUMERIC.includes(k) ? Number(b.dataset.v) : b.dataset.v;
+        markCustom(k);
+        syncControls();
+      };
+    });
+  });
+}
+
+function bindControls() {
+  $$('input[type=range][data-k]').forEach((r) => (r.oninput = () => { S.settings[r.dataset.k] = Number(r.value); markCustom(r.dataset.k); syncControls(); }));
+  $$('input[type=checkbox][data-k]').forEach((c) => (c.onchange = () => { S.settings[c.dataset.k] = c.checked; markCustom(c.dataset.k); syncControls(); }));
+}
+
+function markCustom(k) {
+  const outputOnly = ['target', 'engine', 'codec', 'quality', 'container', 'motion', 'aiModel', 'remoteEngine', 'remoteModel'];
+  if (!outputOnly.includes(k)) S.settings.profile = 'custom';
+}
+
+function syncControls() {
+  const s = S.settings;
+  $$('#profiles .profile').forEach((b) => b.classList.toggle('active', b.dataset.profile === s.profile));
+  $$('#targets .target').forEach((b) => b.classList.toggle('active', b.dataset.target === s.target));
+  $$('.engine').forEach((b) => b.classList.toggle('active', b.dataset.engine === s.engine));
+  $('#aiModelField').hidden = s.engine !== 'ai';
+  $('#remoteModelField').hidden = s.engine !== 'remote';
+  $('#aiStrengthField').hidden = s.engine === 'classic';
+  const hdrOk = S.presets.codecs[s.codec] && S.presets.codecs[s.codec].tenBit && s.engine !== 'remote';
+  $('#hdrToggle').disabled = !hdrOk;
+  if (!hdrOk && s.hdr) s.hdr = false;
+  $('#hdrNote').textContent = hdrOk ? '' : s.engine === 'remote' ? '· not with the GPU worker yet' : '· needs a 10-bit codec';
+  const faceOk = s.engine === 'remote' && s.remoteEngine === 'spandrel' && S.sys.remote.faces;
+  $$('#faceField button').forEach((b) => { b.disabled = !faceOk && b.dataset.v !== '0'; });
+  if (!faceOk && s.faceRestore) s.faceRestore = 0;
+  $('#faceNote').textContent = faceOk ? '' : s.engine !== 'remote' ? '· needs the NVIDIA GPU worker' : s.remoteEngine === 'seedvr2' ? '· SeedVR2 restores faces itself' : '· worker has no face model (update it)';
+  // Forcing deinterlace on a video the scan measured as progressive only throws away half the lines.
+  const progressive = S.upload.analysis.interlaced === false;
+  const dNote = $('#deintNote');
+  dNote.textContent = s.deinterlace === 'on' && progressive ? '· this video is not interlaced: "On" only softens it. Use Auto.' : '';
+  dNote.style.color = dNote.textContent ? 'var(--bad)' : '';
+  // Colourisation: active when forced on, or on Auto for a video the scan found black and white.
+  const mono = !!S.upload.analysis.monochrome;
+  const colourOn = s.colorize === 'on' || (s.colorize === 'auto' && mono);
+  $('#colorStyleField').hidden = !colourOn;
+  $('#colorAmountField').hidden = !colourOn;
+  $('#colorPinsField').hidden = !colourOn;
+  if (!colourOn && S.pinMode) S.pinMode = false;
+  renderPins();
+  const cNote = $('#colorizeNote');
+  const cProblem = colourOn && (s.engine !== 'remote' ? 'needs the NVIDIA GPU worker engine' : !S.sys.remote.colorize ? 'no online worker has colourisation (update it)' : '');
+  cNote.textContent = cProblem ? `· ${cProblem}` : colourOn ? (mono ? '· black-and-white video: will be colourised' : '· will colourise') : s.colorize === 'auto' ? '· colour video: keeps its own colours' : '';
+  cNote.style.color = cProblem ? 'var(--bad)' : '';
+  const models = S.sys.remote.models;
+  if (s.engine === 'remote' && models.length && !models.some((m) => m.engine === s.remoteEngine && m.id === s.remoteModel)) {
+    const pick = models.find((m) => m.id === 'realesr-general-x4v3') || models[0];
+    Object.assign(s, { remoteEngine: pick.engine, remoteModel: pick.id });
+  }
+  $$('#remoteModels button').forEach((b) => b.classList.toggle('active', b.dataset.rm === `${s.remoteEngine}:${s.remoteModel}`));
+  $$('.seg[data-k]').forEach((seg) => $$('button', seg).forEach((b) => b.classList.toggle('active', String(s[seg.dataset.k]) === b.dataset.v)));
+  $$('input[type=range][data-k]').forEach((r) => { r.value = s[r.dataset.k]; });
+  $$('input[type=checkbox][data-k]').forEach((c) => { c.checked = !!s[c.dataset.k]; });
+  const fmt = { saturation: (v) => Math.round(v * 100) + '%', contrast: (v) => Math.round(v * 100) + '%', gamma: (v) => v.toFixed(2), brightness: (v) => (v > 0 ? '+' : '') + Math.round(v * 100), sharpen: (v) => Math.round(v * 100) + '%', aiStrength: (v) => Math.round(v * 100) + '%', colorAmount: (v) => Math.round(v * 100) + '%', chromaShift: (v) => (v === 0 ? 'off' : (v > 0 ? '→ ' : '← ') + Math.abs(v) + ' px') };
+  $$('output[data-o]').forEach((o) => (o.textContent = fmt[o.dataset.o](s[o.dataset.o])));
+  updateGeo();
+  updateEstimates();
+}
+
+function geometry() {
+  const { info, analysis } = S.upload;
+  const g = RGeometry.geometry(info, analysis, S.settings, S.presets.targets[S.settings.target]);
+  return { ...g, w: g.srcW, h: g.srcH };
+}
+
+function updateGeo() {
+  const g = geometry();
+  $('#geoLine').innerHTML = `${g.w}×${g.h}${g.cropped ? ' (cropped)' : ''} → <b>${g.W}×${g.H}</b> · ${g.factor.toFixed(1)}× larger · ${(g.W * g.H / 1e6).toFixed(1)} megapixels per frame` +
+    (g.factor <= 1.01 ? ' · <span style="color:var(--bad)">target is not larger than the source</span>' : '');
+}
+
+// Estimates come from the server, which learns this machine's real speed and file sizes from past renders.
+let estTimer = null;
+let estSeq = 0;
+function updateEstimates() {
+  if (!S.upload) return;
+  clearTimeout(estTimer);
+  estTimer = setTimeout(async () => {
+    const seq = ++estSeq;
+    let e;
+    try {
+      e = await api('/api/estimate', { method: 'POST', body: { uploadId: S.upload.id, settings: S.settings } });
+    } catch { return; }
+    if (seq !== estSeq || !S.upload) return; // a newer change is already on its way
+    const need = e.bytes * 2.2; // segments + final file exist side by side for a while
+    const free = S.sys.freeBytes;
+    const low = free != null && free < need;
+    const rough = /rough/.test(e.timeBasis);
+    $('#estimates').innerHTML = `
+      <div>Output<b>${e.W}×${e.H}</b></div>
+      <div title="${esc(e.sizeBasis)}">Estimated file size<b>≈ ${fmtBytes(e.bytes)}</b><span>${esc(shortBasis(e.sizeBasis))}</span></div>
+      <div class="${low ? 'warn' : ''}">Free disk space<b>${free != null ? fmtBytes(free) : '–'}</b>${low ? `<span>needs ≈ ${fmtBytes(need)}</span>` : ''}</div>
+      <div>Work units<b>${e.segments.toLocaleString()} segments</b></div>
+      <div title="${esc(e.timeBasis)}">Render time<b>≈ ${fmtDuration(e.seconds)}</b><span class="${rough ? 'roughest' : ''}">${esc(shortBasis(e.timeBasis))}</span></div>`;
+  }, 250);
+}
+const shortBasis = (b) => (/measured on this video/.test(b) ? 'measured on this video' : /similar render/.test(b) ? b.replace(/ on this setup$/, '') : /other videos/.test(b) ? 'ballpark: a test clip measures it' : 'rough guess: run a test clip');
+
+// ---------- preview ----------
+function updateTime() {
+  const d = S.upload ? S.upload.info.duration : 0;
+  $('#timeOut').textContent = fmtClock((Number($('#timeRange').value) / 100) * d);
+}
+
+async function renderPreview(exactTime) {
+  const btn = $('#previewBtn');
+  btn.disabled = true;
+  const t0 = Date.now();
+  btn.innerHTML = '<span class="spinner"></span>Rendering…';
+  const tick = setInterval(() => (btn.innerHTML = `<span class="spinner"></span>Rendering… ${Math.round((Date.now() - t0) / 1000)}s`), 1000);
+  try {
+    const time = typeof exactTime === 'number' ? exactTime : (Number($('#timeRange').value) / 100) * S.upload.info.duration;
+    const p = await api('/api/preview', { method: 'POST', body: { uploadId: S.upload.id, settings: S.settings, time } });
+    S.preview = p;
+    await Promise.all([loadImg($('#imgBefore'), p.before), loadImg($('#imgAfter'), p.after)]);
+    $('#placeholder').hidden = true;
+    $('#compare').hidden = false;
+    $('#previewMeta').hidden = false;
+    $('#tagAfter').textContent = { remote: 'Revive · GPU worker', ai: 'Revive · AI' }[p.engine] || 'Revive · Classic';
+    $('#previewInfo').textContent = `${p.width}×${p.height} at ${fmtClock(p.time)} · rendered in ${(p.ms / 1000).toFixed(1)}s · left: plain resize, right: restored`;
+    $('#openAfter').href = p.after;
+    renderPins();
+  } catch (e) {
+    toast(e.message, true);
+  } finally {
+    clearInterval(tick);
+    btn.disabled = false;
+    btn.textContent = 'Render preview';
+  }
+}
+function loadImg(img, src) {
+  return new Promise((res, rej) => { img.onload = res; img.onerror = () => rej(new Error('Image failed to load')); img.src = src; });
+}
+function bindCompare() {
+  const c = $('#compare');
+  let drag = false;
+  let pinStart = null;
+  const move = (e) => {
+    const r = c.getBoundingClientRect();
+    const x = Math.min(Math.max(0, e.clientX - r.left), r.width);
+    c.style.setProperty('--pos', (x / r.width) * 100 + '%');
+  };
+  const frac = (e) => {
+    const r = c.getBoundingClientRect();
+    return { x: Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), y: Math.min(1, Math.max(0, (e.clientY - r.top) / r.height)) };
+  };
+  c.addEventListener('pointerdown', (e) => {
+    c.setPointerCapture(e.pointerId);
+    if (S.pinMode) { pinStart = frac(e); drawPinDraft(pinStart, pinStart); return; }
+    drag = true;
+    move(e);
+  });
+  c.addEventListener('pointermove', (e) => {
+    if (S.pinMode && pinStart) return drawPinDraft(pinStart, frac(e));
+    if (drag) move(e);
+  });
+  c.addEventListener('pointerup', (e) => {
+    drag = false;
+    if (!(S.pinMode && pinStart)) return;
+    const a = pinStart;
+    const b = frac(e);
+    pinStart = null;
+    // A drag makes a box (exactly this object); a click makes a point.
+    const box = Math.abs(b.x - a.x) > 0.01 && Math.abs(b.y - a.y) > 0.01;
+    S.pinDraft = box ? { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), x2: Math.max(a.x, b.x), y2: Math.max(a.y, b.y) } : { x: a.x, y: a.y };
+    showPinMenu(e.clientX, e.clientY); // a named colour from earlier shots, or a new one
+  });
+  $('#pinColor').addEventListener('change', () => {
+    const name = (prompt('Name this colour so you can reuse it in other shots (e.g. Hero\'s shirt). Leave empty for none:', '') || '').trim();
+    addPin($('#pinColor').value, name);
+  });
+  document.addEventListener('pointerdown', (e) => { if (!e.target.closest('#pinMenu')) $('#pinMenu').hidden = true; });
+  $('#pinBtn').onclick = () => {
+    S.pinMode = !S.pinMode;
+    S.pinDraft = null;
+    if (S.pinMode) toast('Click the object in the preview, or drag a box around it (best for clothes).');
+    renderPins();
+  };
+}
+
+// ---------- colour pins ----------
+function drawPinDraft(a, b) {
+  const d = $('#pinLayer .draft') || $('#pinLayer').appendChild(Object.assign(document.createElement('div'), { className: 'pinbox draft' }));
+  Object.assign(d.style, { left: Math.min(a.x, b.x) * 100 + '%', top: Math.min(a.y, b.y) * 100 + '%', width: Math.abs(b.x - a.x) * 100 + '%', height: Math.abs(b.y - a.y) * 100 + '%' });
+}
+
+/** Named colours used so far: name -> colour (one colour per name across the film). */
+function pinNames() {
+  const m = new Map();
+  for (const p of (S.settings.colorPins || [])) if (p.name) m.set(p.name, p.color);
+  return m;
+}
+
+function showPinMenu(x, y) {
+  const names = pinNames();
+  if (!names.size) return $('#pinColor').click(); // nothing to reuse yet: straight to the colour picker
+  const menu = $('#pinMenu');
+  menu.innerHTML = [...names].map(([n, c]) => `<button data-name="${esc(n)}"><i style="background:${esc(c)}"></i>${esc(n)}</button>`).join('') +
+    '<button data-new="1"><i class="new">+</i>New colour…</button>';
+  Object.assign(menu.style, { left: Math.min(x, innerWidth - 240) + 'px', top: Math.max(8, Math.min(y, innerHeight - 40 * (names.size + 1))) + 'px' });
+  menu.hidden = false;
+  $$('button', menu).forEach((b) => (b.onclick = () => {
+    menu.hidden = true;
+    if (b.dataset.new) return $('#pinColor').click();
+    addPin(names.get(b.dataset.name), b.dataset.name);
+  }));
+}
+
+async function addPin(color, name = '') {
+  const draft = S.pinDraft;
+  S.pinDraft = null;
+  if (!draft || !S.preview) return;
+  try {
+    const shot = await api('/api/shot', { method: 'POST', body: { uploadId: S.upload.id, time: S.preview.time } });
+    // A name already in use keeps its colour: the same object looks the same in every shot.
+    const named = name && pinNames().get(name);
+    S.settings.colorPins = [...(S.settings.colorPins || []), { t: shot.t, ...draft, color: named || color, from: shot.from, to: shot.to, ...(name ? { name } : {}) }];
+    S.pinMode = false;
+    renderPins();
+    toast(`Pinned for this shot (${fmtClock(shot.from)} – ${fmtClock(shot.to)}). Rendering the preview…`);
+    renderPreview(S.preview.time);
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+function renderPins() {
+  const pins = (S.settings && S.settings.colorPins) || [];
+  const t = S.preview ? S.preview.time : null;
+  const btn = $('#pinBtn');
+  btn.textContent = S.pinMode ? 'Cancel' : '📍 Pin a colour';
+  btn.disabled = !S.preview;
+  $('#compare').classList.toggle('pinning', !!S.pinMode);
+  const noWorker = !S.sys.remote.colorPins;
+  $('#pinNote').textContent = noWorker && pins.length ? '· no online worker supports pins (needs SAM 2: update it)' : !S.preview ? '· render a preview first' : '';
+  $('#pinNote').style.color = noWorker && pins.length ? 'var(--bad)' : '';
+  $('#pinList').innerHTML = pins.map((p, i) => `
+    <div class="pinrow">
+      <input type="color" value="${esc(p.color)}" data-pin="${i}" title="Change this colour">
+      <span>${p.name ? `<b>${esc(p.name)}</b> · ` : ''}${p.x2 != null ? 'box' : 'point'} at ${fmtClock(p.t)} <span class="muted">· shot ${fmtClock(p.from)} – ${fmtClock(p.to)}</span></span>
+      <button class="link" data-show="${i}">Show</button><button class="link" data-del="${i}" title="Remove">✕</button>
+    </div>`).join('');
+  $$('#pinList input[data-pin]').forEach((el) => (el.onchange = () => {
+    const p = pins[Number(el.dataset.pin)];
+    for (const q of pins) if (q === p || (p.name && q.name === p.name)) q.color = el.value; // a named colour changes everywhere
+    renderPins();
+  }));
+  $$('#pinList [data-del]').forEach((el) => (el.onclick = () => { S.settings.colorPins = pins.filter((_, k) => k !== Number(el.dataset.del)); renderPins(); }));
+  $$('#pinList [data-show]').forEach((el) => (el.onclick = () => {
+    const p = pins[Number(el.dataset.show)];
+    $('#timeRange').value = ((p.t / S.upload.info.duration) * 100).toFixed(1);
+    updateTime();
+    renderPreview(p.t);
+  }));
+  // Markers for the pins of the shot on screen.
+  $('#pinLayer').innerHTML = pins.filter((p) => t != null && t >= p.from - 1e-6 && t < p.to).map((p) => (p.x2 != null
+    ? `<div class="pinbox" style="left:${p.x * 100}%;top:${p.y * 100}%;width:${(p.x2 - p.x) * 100}%;height:${(p.y2 - p.y) * 100}%;border-color:${esc(p.color)}"></div>`
+    : `<div class="pindot" style="left:${p.x * 100}%;top:${p.y * 100}%;background:${esc(p.color)}"></div>`)).join('');
+}
+
+// ---------- jobs ----------
+async function submitJob(sample) {
+  const btn = sample ? $('#sampleBtn') : $('#renderBtn');
+  const info = S.upload.info;
+  if (!sample) {
+    const g = geometry();
+    const msg = `Restore the full video (${fmtClock(info.duration)}) to ${g.W}×${g.H}?\n\nThe job runs in the background and can be paused and resumed. Long movies can take many hours on a single GPU.`;
+    if (!confirm(msg)) return;
+  }
+  btn.disabled = true;
+  try {
+    const body = { uploadId: S.upload.id, settings: S.settings };
+    if (sample) {
+      const start = Math.min((Number($('#timeRange').value) / 100) * info.duration, Math.max(0, info.duration - 20));
+      body.range = { start, duration: 20 };
+    }
+    await api('/api/jobs', { method: 'POST', body });
+    toast(sample ? 'Test clip queued. Watch it in the Render queue.' : 'Full restoration queued.');
+    await loadJobs();
+    showView('queue');
+  } catch (e) {
+    toast(e.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+// ---------- alerts ----------
+const BASE_TITLE = document.title;
+
+/** Watch my jobs: desktop notification + toast when one finishes or fails; progress in the tab title. */
+function watchJobs(list) {
+  const mine = list.filter((j) => j.owner === S.user.id);
+  if (S.prevStatus) {
+    for (const j of mine) {
+      const before = S.prevStatus.get(j.id);
+      if (!['done', 'error'].includes(j.status) || before === j.status) continue;
+      // A job we never saw running (it finished between two checks) still alerts, unless it had already
+      // ended when this page was opened - old jobs must not alert on every visit.
+      if (!before && S.endedAtStart.has(j.id)) continue;
+      const what = j.kind === 'sample' ? 'Test clip' : 'Restoration';
+      const title = j.status === 'done' ? `${what} finished` : `${what} failed`;
+      const body = j.status === 'done' ? `${j.name} is ready to download.` : `${j.name}: ${j.error || 'see the Render queue'}`;
+      toast(`${title}: ${j.name}`, j.status !== 'done');
+      if ('Notification' in window && Notification.permission === 'granted') {
+        const n = new Notification(title, { body, tag: j.id, icon: document.querySelector('link[rel=icon]').href });
+        n.onclick = () => { window.focus(); showView('queue'); n.close(); };
+      }
+    }
+  }
+  if (!S.prevStatus) S.endedAtStart = new Set(mine.filter((j) => ['done', 'error', 'cancelled'].includes(j.status)).map((j) => j.id));
+  S.prevStatus = new Map(mine.map((j) => [j.id, j.status]));
+  const running = mine.filter((j) => ['processing', 'assembling'].includes(j.status));
+  document.title = running.length
+    ? `(${Math.floor((running.reduce((a, j) => a + j.progress, 0) / running.length) * 100)}%) Revive`
+    : BASE_TITLE;
+}
+
+function alertsDialog() {
+  const d = document.createElement('dialog');
+  d.className = 'card dlg';
+  const canNotify = 'Notification' in window;
+  const perm = canNotify ? Notification.permission : 'unsupported';
+  d.innerHTML = `<form method="dialog" class="authcard" style="padding:0;width:min(460px,84vw)">
+    <h2>Alerts</h2>
+    <p class="muted small">Get told when a render finishes or fails, so you don't have to keep checking a long movie.</p>
+    <h3 class="sub">On this computer</h3>
+    <p class="small" id="permState">${perm === 'granted' ? '✓ Desktop notifications are on for this browser.'
+      : perm === 'denied' ? 'Desktop notifications are blocked. Allow them in the browser’s site settings.'
+        : perm === 'unsupported' ? 'This browser does not support desktop notifications.' : 'Desktop notifications are off.'}</p>
+    ${perm === 'default' ? '<button type="button" class="btn" id="enableNotify">Turn on desktop notifications</button>' : ''}
+    <h3 class="sub">On your phone or in chat</h3>
+    <label>Webhook link <input name="webhook" type="url" placeholder="https://ntfy.sh/your-secret-topic" value="${esc(S.user.notify?.webhook || '')}"></label>
+    <p class="muted small">Easiest: install the free <b>ntfy</b> app, subscribe to a hard-to-guess topic name, and paste <code>https://ntfy.sh/that-name</code> here. Discord and Slack webhook links work too.</p>
+    <p class="autherr" hidden></p>
+    <div class="row gap" style="margin-top:14px">
+      <button type="button" class="btn ghost" id="testNotify">Send test</button>
+      <button class="btn ghost" value="cancel" formnovalidate>Close</button>
+      <button type="button" class="btn primary" id="saveNotify">Save</button>
+    </div>
+  </form>`;
+  document.body.appendChild(d);
+  const f = $('form', d);
+  const err = $('.autherr', d);
+  const fail = (e) => { err.textContent = e.message; err.hidden = false; };
+  const save = async () => {
+    err.hidden = true;
+    S.user = await api('/api/me/notify', { method: 'POST', body: { webhook: f.webhook.value.trim() } });
+  };
+  const en = $('#enableNotify', d);
+  if (en) en.onclick = async () => {
+    const p = await Notification.requestPermission();
+    $('#permState', d).textContent = p === 'granted' ? '✓ Desktop notifications are on for this browser.' : 'Desktop notifications were not allowed.';
+    en.remove();
+  };
+  $('#saveNotify', d).onclick = async () => {
+    try { await save(); toast(f.webhook.value.trim() ? 'Alert link saved.' : 'Alert link removed.'); d.close(); } catch (e) { fail(e); }
+  };
+  $('#testNotify', d).onclick = async (e) => {
+    const b = e.target;
+    b.disabled = true;
+    try { await save(); await api('/api/me/notify/test', { method: 'POST' }); toast('Test alert sent. Check your phone or chat.'); } catch (ex) { fail(ex); } finally { b.disabled = false; }
+  };
+  d.onclose = () => d.remove();
+  d.showModal();
+}
+
+async function loadJobs() {
+  try {
+    S.jobs = await api('/api/jobs');
+  } catch { return; }
+  watchJobs(S.jobs);
+  const active = S.jobs.filter((j) => ['queued', 'processing', 'assembling', 'paused'].includes(j.status)).length;
+  $('#queueCount').textContent = active || '';
+  if (!$('#view-queue').hidden) renderJobs();
+  // estimates only change when a render finishes (the server learns from it)
+  const doneCount = S.jobs.filter((j) => j.status === 'done').length;
+  if (doneCount !== S.doneCount) { S.doneCount = doneCount; if (S.upload && !$('#workspace').hidden) updateEstimates(); }
+}
+
+function pollJobs() {
+  (S.user ? loadJobs() : Promise.resolve()).finally(() => {
+    const busy = S.jobs.some((j) => ['processing', 'assembling'].includes(j.status));
+    setTimeout(pollJobs, busy ? 1500 : 4000);
+  });
+}
+
+const STATUS_LABEL = { queued: 'Queued', processing: 'Restoring', assembling: 'Finalising', done: 'Done', error: 'Failed', paused: 'Paused', cancelled: 'Cancelled' };
+const cardSig = new Map();
+
+function renderJobs(force) {
+  const box = $('#jobs');
+  if (!S.jobs.length) {
+    box.innerHTML = '<div class="empty card">No jobs yet. Upload a video in the Studio and render a test clip or the full video.</div>';
+    cardSig.clear();
+    return;
+  }
+  if (box.querySelector('.empty')) box.innerHTML = '';
+  const order = [...S.jobs].reverse();
+  const ids = new Set(order.map((j) => j.id));
+  $$('.job', box).forEach((el) => { if (!ids.has(el.dataset.id)) { el.remove(); cardSig.delete(el.dataset.id); } });
+  order.forEach((j, idx) => {
+    let el = box.querySelector(`.job[data-id="${j.id}"]`);
+    if (!el) {
+      el = document.createElement('div');
+      el.className = 'card job';
+      el.dataset.id = j.id;
+    }
+    if (box.children[idx] !== el) box.insertBefore(el, box.children[idx] || null);
+    const sig = [j.status, j.framesDone, j.segMap, Math.round(j.fps * 10), j.error, j.proxy && j.proxy.status].join('|');
+    if (!force && cardSig.get(j.id) === sig) return;
+    if (force && j.status === 'done' && cardSig.get(j.id) === sig) return; // keep video player state
+    cardSig.set(j.id, sig);
+    el.className = `card job ${j.status}`;
+    el.innerHTML = jobHtml(j);
+    bindJob(el, j);
+  });
+}
+
+function jobHtml(j) {
+  const P = S.presets;
+  const s = j.settings;
+  const pct = (j.progress * 100).toFixed(j.progress < 0.1 ? 2 : 1);
+  const prof = s.profile === 'custom' ? 'Custom' : P.profiles[s.profile]?.label;
+  const kind = j.kind === 'sample' ? `${Math.round(j.plan.range.duration)}-second test clip from ${fmtClock(j.plan.range.start)}` : `Full video · ${fmtClock(j.info.duration)}`;
+  const elapsed = j.processingSeconds;
+  let stats = '';
+  if (['processing', 'assembling', 'paused', 'queued', 'error'].includes(j.status)) {
+    stats = `<div class="stats">
+      <span>Progress <b>${pct}%</b></span>
+      <span>Frames <b>${j.framesDone.toLocaleString()} / ${j.plan.totalFrames.toLocaleString()}</b></span>
+      <span>Speed <b>${j.fps ? j.fps.toFixed(2) + ' fps' : '–'}</b></span>
+      <span title="${j.etaBasis === 'measured' ? 'From this job\'s own speed so far' : 'From past renders, until this job has measured its own speed'}">Time left <b>${['processing', 'queued'].includes(j.status) && j.eta != null ? (j.etaBasis === 'estimated' ? '≈ ' : '') + fmtDuration(j.eta) : '–'}</b></span>
+      <span title="${j.expectedBasis === 'measured' ? 'From the real size of the finished segments' : 'Estimate from past renders'}">Expected size <b>${j.expectedBytes ? (j.expectedBasis === 'estimated' ? '≈ ' : '') + fmtBytes(j.expectedBytes) : '–'}</b></span>
+      <span>Segments <b>${(j.segMap.match(/d/g) || []).length} / ${j.plan.segments}</b></span>
+    </div>`;
+  } else if (j.status === 'done') {
+    stats = `<div class="stats"><span>File <b>${esc(j.output.name)}</b></span><span>Size <b>${fmtBytes(j.output.size)}</b></span>
+      <span>Render time <b>${fmtDuration(elapsed)}</b></span><span>Avg speed <b>${elapsed ? (j.plan.totalFrames / elapsed).toFixed(2) + ' fps' : '–'}</b></span></div>`;
+  }
+  const map = j.plan.segments > 1 && j.status !== 'done'
+    ? `<div class="segmap" title="Each square is a ${j.plan.segSeconds}s segment: green done, amber rendering">${j.segMap.split('').map((c) => `<i class="${c}"></i>`).join('')}</div>` : '';
+  const a = [];
+  if (['queued', 'processing'].includes(j.status)) a.push('<button class="btn" data-act="pause">Pause</button>');
+  if (['paused', 'error'].includes(j.status)) a.push(`<button class="btn" data-act="resume">${j.status === 'error' ? 'Retry' : 'Resume'}</button>`);
+  if (j.status === 'done') {
+    a.push(`<a class="btn primary" href="/api/jobs/${j.id}/download">Download</a>`);
+    const px = j.proxy && j.proxy.status;
+    if (px === 'ready') a.push(`${j.proxy.before ? '<button class="btn" data-act="compare">Compare before / after</button>' : ''}<button class="btn" data-act="play">▶ Play</button>`);
+    else if (px === 'making') a.push('<button class="btn" disabled><span class="spinner"></span>Preparing player…</button>');
+    else a.push(`<button class="btn" data-act="proxy" title="Makes a light H.264 copy that plays in any browser">${px === 'failed' ? 'Retry browser player' : 'Prepare browser player'}</button>`);
+  }
+  if (!['done', 'cancelled'].includes(j.status)) a.push('<button class="btn ghost danger" data-act="cancel">Cancel</button>');
+  if (['done', 'cancelled', 'error', 'paused'].includes(j.status) && j.status !== 'processing') a.push('<button class="btn ghost" data-act="delete">Delete</button>');
+  return `
+    <div class="job-top">
+      <div>
+        <h3>${esc(j.name)}${j.ownerName && j.owner !== S.user.id ? `<span class="owner">${esc(j.ownerName)}</span>` : ""}</h3>
+        <div class="meta">${kind} · ${j.info.width}×${j.info.height} → <b>${j.plan.W}×${j.plan.H}</b> · ${esc(prof || '')} · ${s.engine === 'remote' ? 'GPU worker · ' + esc(s.remoteModel) : s.engine === 'ai' ? 'AI ' + esc(P.aiModels[s.aiModel].label) : 'Classic'} · ${esc(P.codecs[s.codec].label)} ${s.container.toUpperCase()}</div>
+      </div>
+      <span class="status ${j.status}">${j.status === 'processing' ? '<span class="spinner"></span>' : ''}${STATUS_LABEL[j.status]}</span>
+    </div>
+    <div class="bar"><i style="width:${j.status === 'done' ? 100 : pct}%"></i></div>
+    ${stats}${map}
+    ${j.error ? `<div class="err">${esc(j.error)}</div>` : ''}
+    <div class="actions">${a.join('')}</div>`;
+}
+
+// ---------- in-browser player + before/after video compare ----------
+function closePlayer(el) {
+  const old = el.querySelector('.player');
+  if (old) cancelAnimationFrame(old._raf);
+  if (old) { $$('video', old).forEach((v) => { v.pause(); v.removeAttribute('src'); v.load(); }); old.remove(); }
+}
+
+/**
+ * Start a video. Browsers may refuse playback with sound unless it follows a real click (autoplay rules,
+ * strict on Safari): then play muted and offer an unmute button. Resolves true when it is playing.
+ */
+async function playSafely(v) {
+  try {
+    await v.play();
+    return true;
+  } catch {
+    v.muted = true;
+    try { await v.play(); } catch { return false; }
+    if (!v.parentNode.querySelector('.unmute')) {
+      const b = document.createElement('button');
+      b.className = 'btn unmute';
+      b.textContent = '🔇 Tap to unmute';
+      b.onpointerdown = (e) => e.stopPropagation(); // not a divider drag
+      b.onclick = () => { v.muted = false; b.remove(); };
+      v.parentNode.appendChild(b);
+    }
+    return true;
+  }
+}
+
+function openPlayer(el, j, compare) {
+  closePlayer(el);
+  const box = document.createElement('div');
+  box.className = 'player';
+  const after = `/api/jobs/${j.id}/media/after.mp4`;
+  const ratio = `${j.proxy.W} / ${j.proxy.H}`;
+  box.innerHTML = compare ? `
+    <div class="vcompare" style="--pos:50%; --ar:${j.proxy.W / j.proxy.H}; aspect-ratio:${ratio}">
+      <video class="vb" src="/api/jobs/${j.id}/media/before.mp4" muted playsinline preload="auto"></video>
+      <video class="va" src="${after}" playsinline preload="auto"></video>
+      <div class="divider"><span>⟷</span></div>
+      <div class="tag l">Original</div><div class="tag r">Revive</div>
+    </div>
+    <div class="vcontrols">
+      <button class="btn" data-p="play">▶ Play</button>
+      <input type="range" data-p="seek" min="0" max="1000" value="0">
+      <span class="muted small" data-p="time">0:00</span>
+      <button class="btn ghost" data-p="close">Close</button>
+    </div>
+    <p class="muted small">Drag the divider to compare. Both sides play in sync; sound comes from the restored side.</p>`
+    : `<video class="solo" src="${after}" controls playsinline preload="auto" style="aspect-ratio:${ratio}"></video>
+    <div class="row between small muted"><span>Browser copy (H.264, ${j.proxy.W}×${j.proxy.H}). Download for the full-quality master.</span><button class="link" data-p="close">Close player</button></div>`;
+  el.appendChild(box);
+  $$('[data-p=close]', box).forEach((b) => (b.onclick = () => closePlayer(el)));
+  if (!compare) {
+    const v = $('video', box);
+    v.onerror = () => toast('This browser could not play the copy. Download the file instead.', true);
+    playSafely(v);
+    return;
+  }
+  const a = $('.va', box), b = $('.vb', box), stage = $('.vcompare', box);
+  const play = $('[data-p=play]', box), seek = $('[data-p=seek]', box), time = $('[data-p=time]', box);
+  const sync = () => { if (Math.abs(b.currentTime - a.currentTime) > 0.06) b.currentTime = a.currentTime; };
+  play.onclick = async () => {
+    if (!a.paused) { a.pause(); b.pause(); sync(); return; }
+    sync();
+    // The restored side (with sound) leads. The muted original follows its real state (below), so the
+    // two never drift apart, even if playback is blocked or the restored side stops to buffer.
+    await playSafely(a);
+  };
+  a.onplaying = () => { sync(); if (b.paused) b.play().catch(() => {}); };
+  a.onwaiting = () => b.pause();
+  a.onpause = () => { b.pause(); play.textContent = '▶ Play'; };
+  a.onseeked = () => sync();
+  a.onplay = () => (play.textContent = '❚❚ Pause');
+  a.onended = () => { b.pause(); play.textContent = '↺ Replay'; };
+  // Smooth sync every frame: small drift is corrected by nudging the original's speed (invisible),
+  // only a big jump (seek, stall) re-seeks it.
+  const follow = () => {
+    if (!a.paused && !b.paused) {
+      const d = a.currentTime - b.currentTime;
+      if (Math.abs(d) > 0.25) { b.currentTime = a.currentTime; b.playbackRate = 1; } else b.playbackRate = 1 + Math.max(-0.1, Math.min(0.1, d * 3));
+    }
+    box._raf = requestAnimationFrame(follow);
+  };
+  box._raf = requestAnimationFrame(follow);
+  a.ontimeupdate = () => {
+    if (a.duration) seek.value = Math.round((a.currentTime / a.duration) * 1000);
+    time.textContent = `${fmtClock(a.currentTime)} / ${fmtClock(a.duration || 0)}`;
+  };
+  seek.oninput = () => { if (a.duration) { a.currentTime = (seek.value / 1000) * a.duration; b.currentTime = a.currentTime; } };
+  let drag = false;
+  const move = (e) => {
+    const r = stage.getBoundingClientRect();
+    stage.style.setProperty('--pos', (Math.min(Math.max(0, e.clientX - r.left), r.width) / r.width) * 100 + '%');
+  };
+  stage.addEventListener('pointerdown', (e) => { drag = true; stage.setPointerCapture(e.pointerId); move(e); });
+  stage.addEventListener('pointermove', (e) => drag && move(e));
+  stage.addEventListener('pointerup', () => (drag = false));
+}
+
+function bindJob(el, j) {
+  $$('[data-act]', el).forEach((b) => (b.onclick = async () => {
+    const act = b.dataset.act;
+    try {
+      if (act === 'play' || act === 'compare') return openPlayer(el, j, act === 'compare');
+      if (act === 'cancel' && !confirm('Cancel this job? Rendered segments will be discarded.')) return;
+      if (act === 'delete' && !confirm('Delete this job and its output file?')) return;
+      if (act === 'delete') await api(`/api/jobs/${j.id}`, { method: 'DELETE' });
+      else await api(`/api/jobs/${j.id}/${act}`, { method: 'POST' });
+      await loadJobs();
+      renderJobs(true);
+    } catch (e) {
+      toast(e.message, true);
+    }
+  }));
+}
+
+boot().catch((e) => toast('Could not reach the Revive server: ' + e.message, true));

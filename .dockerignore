@@ -1,0 +1,6 @@
+data
+tools
+gpu-worker
+node_modules
+.git
+*.log

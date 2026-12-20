@@ -1,0 +1,20 @@
+# Private: accounts, session secret, worker tokens, uploads, renders
+data/
+.env
+.env.*
+*.pem
+*.key
+gpu-worker/tls/
+gpu-worker/data/
+gpu-worker/start-worker.*
+
+# Downloaded by scripts/install-*.ps1 and by the GPU worker on first use
+tools/
+gpu-worker/models/
+gpu-worker/seedvr2/
+gpu-worker/.venv/
+
+node_modules/
+__pycache__/
+*.pyc
+*.log
