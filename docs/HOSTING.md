@@ -73,6 +73,25 @@ This is plain HTTP, so only do it on a network you trust. Anyone connecting from
 
 ---
 
+## Using nginx instead of Caddy
+
+Set `TRUST_PROXY=1` and let nginx write these headers. Without the `X-Forwarded-For` line, nginx passes on whatever address a visitor claims to have, which defeats the limit on wrong passwords:
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:4000;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    client_max_body_size 200m;   # photos arrive in one request (IMAGE_MAX_MB)
+}
+```
+
+Revive uses the last address in `X-Forwarded-For`, the one written by the proxy in front of it. With two proxies in a row (such as Cloudflare in front of nginx), that is the first proxy's address, so visitors share one limit unless the inner proxy is set up to restore the real address (nginx `real_ip`, Caddy `trusted_proxies`).
+
+---
+
 ## Security checklist
 
 These are built in:
