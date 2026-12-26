@@ -6,7 +6,7 @@
   "private": true,
   "scripts": {
     "start": "node server.js",
-    "test": "node --test tests/core.test.js tests/jobs.test.js tests/wipe.test.js tests/caddy.test.js tests/http.test.js",
+    "test": "node --test tests/core.test.js tests/jobs.test.js tests/wipe.test.js tests/caddy.test.js tests/quota.test.js tests/http.test.js",
     "install-ai": "powershell -ExecutionPolicy Bypass -File scripts/install-ai-engine.ps1",
     "install-ai:unix": "bash scripts/install-ai-engine.sh"
   },

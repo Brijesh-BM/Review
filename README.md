@@ -188,7 +188,7 @@ To go faster:
 | `AI_GPU` | `auto` | GPU id(s) for Real-ESRGAN, e.g. `0` or `0,1` |
 | `FFMPEG` / `FFPROBE` | from PATH | Custom FFmpeg binaries |
 | `IMAGE_MAX_MB` | `200` | Largest picture accepted by Revive Images. Behind Cloudflare use `95`: its free plan refuses uploads over 100 MB, and a picture is sent in one piece |
-| `MAX_UPLOAD_GB` / `QUOTA_GB_PER_USER` | `100` / `0` | Video upload cap / per-user storage quota (`0` = unlimited) |
+| `MAX_UPLOAD_GB` / `QUOTA_GB_PER_USER` | `100` / `0` | Video upload cap / per-user storage quota for videos, photos and rendered results together (`0` = unlimited). New uploads are refused when it is full; renders are not |
 | `RETENTION_DAYS` / `INCOMPLETE_UPLOAD_HOURS` | `0` / `48` | Auto-delete finished files after N days (`0` = keep) / clean abandoned partial uploads |
 | `ALLOW_SIGNUP` | off | `1` enables self-registration (`POST /api/auth/register`) |
 | `STRICT_PRIVACY` | off | `1` prevents admins from browsing other users' private videos, photos, and previews |
