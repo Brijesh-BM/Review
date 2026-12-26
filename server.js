@@ -89,6 +89,24 @@ function safeJoin(root, rel) {
   return p.startsWith(root + path.sep) || p === root ? p : null;
 }
 
+/** A preview file (/previews/<ownerId>/<previewId>/<file>) the user may see. The owner is read from the resolved path, not from the address. */
+function previewPath(rel, user) {
+  const f = safeJoin(cfg.PREVIEWS, rel);
+  if (!f) throw httpError(400, 'Bad path');
+  const parts = path.relative(cfg.PREVIEWS, f).split(path.sep).filter(Boolean);
+  if (parts.length < 3 || !auth.canAccessOwner(user, parts[0])) throw httpError(404, 'Not found');
+  return f;
+}
+
+/** A picture's bytes. Whatever goes wrong is a plain 404: the system's own message contains the server's folders. */
+async function readPicture(file) {
+  try {
+    return await fsp.readFile(file);
+  } catch {
+    throw httpError(404, 'Picture not found');
+  }
+}
+
 async function systemInfo() {
   const enc = await engine.availableEncoders();
   let free = null;
@@ -286,14 +304,9 @@ const server = http.createServer(async (req, res) => {
       const b = await readJsonBody(req);
       let imgBuf;
       if (b.imageId) {
-        const fp = images.filePath(b.imageId, user, 'src');
-        imgBuf = await fsp.readFile(fp.path);
+        imgBuf = await readPicture(images.filePath(String(b.imageId), user, 'src').path);
       } else if (b.previewUrl && typeof b.previewUrl === 'string' && b.previewUrl.startsWith('/previews/')) {
-        const parts = b.previewUrl.slice('/previews/'.length).split('/');
-        if (parts.length < 3 || !auth.canAccessOwner(user, parts[0])) throw httpError(404, 'Preview not found');
-        const pf = safeJoin(cfg.PREVIEWS, b.previewUrl.slice('/previews/'.length));
-        if (!pf) throw httpError(400, 'Bad path');
-        imgBuf = await fsp.readFile(pf);
+        imgBuf = await readPicture(previewPath(b.previewUrl.slice('/previews/'.length), user));
       } else {
         throw httpError(400, 'Provide imageId or previewUrl');
       }
@@ -349,13 +362,7 @@ const server = http.createServer(async (req, res) => {
     if (p.startsWith('/api/')) return sendJson(res, 404, { error: 'Unknown endpoint' });
     if (p.startsWith('/previews/')) {
       requireAccess('user', user);
-      const rel = p.slice('/previews/'.length);
-      const parts = rel.split('/').filter(Boolean);
-      // Owner-scoped path: /previews/<ownerId>/<previewId>/<file>
-      if (parts.length < 3) return sendJson(res, 404, { error: 'Not found' });
-      if (!auth.canAccessOwner(user, parts[0])) return sendJson(res, 404, { error: 'Not found' });
-      const f = safeJoin(cfg.PREVIEWS, rel);
-      return f ? sendFile(req, res, f, { cache: 'private, max-age=3600' }) : sendJson(res, 400, { error: 'Bad path' });
+      return sendFile(req, res, previewPath(p.slice('/previews/'.length), user), { cache: 'private, max-age=3600' });
     }
     let f = safeJoin(PUBLIC, p === '/' ? 'index.html' : p.slice(1));
     if (!f) return sendJson(res, 400, { error: 'Bad path' });
