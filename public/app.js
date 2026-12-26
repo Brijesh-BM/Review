@@ -588,6 +588,8 @@ async function startUpload(file) {
     while (!done.complete && !done.error) {
       await new Promise((r) => setTimeout(r, 1200));
       done = await api(`/api/uploads/${status.id}`);
+      // The server was restarted during the analysis: ask for it again.
+      if (!done.complete && !done.error && !done.analyzing) done = await api(`/api/uploads/${status.id}/complete`, { method: 'POST' });
     }
     if (done.error) throw new Error(done.error);
     card.hidden = true;
