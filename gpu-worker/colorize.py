@@ -334,9 +334,15 @@ _sam = {"model": None, "proc": None}
 
 
 def pins_available() -> bool:
+    """Whether SAM 2 can run here. Importing its classes proves nothing: a transformers that cannot use this PyTorch
+    still hands out placeholders with the same names, which fail only when a render uses them."""
     try:
-        from transformers import Sam2VideoModel, Sam2VideoProcessor  # noqa: F401
-        return True
+        import torch  # noqa: F401
+        import torchvision  # noqa: F401  (SAM 2's picture processor needs it)
+        from transformers import Sam2Model, Sam2Processor, Sam2VideoModel, Sam2VideoProcessor
+        from transformers.utils import is_torch_available, is_torchvision_available
+        return bool(is_torch_available() and is_torchvision_available()
+                    and not any(getattr(c, "is_dummy", False) for c in (Sam2Model, Sam2Processor, Sam2VideoModel, Sam2VideoProcessor)))
     except Exception:
         return False
 

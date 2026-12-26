@@ -118,6 +118,42 @@ class PinMask(unittest.TestCase):
         self.assertLess(waited, 1.0, "the worker did not answer while SAM 2 was running")
 
 
+class PinsAvailable(unittest.TestCase):
+    """Colour pins are offered only when SAM 2 can run, not merely when the names can be imported."""
+
+    def answer(self, torch_on=True, vision_on=True, placeholder=False, vision_loads=True):
+        class DummyObject(type):  # what transformers hands out when it cannot use PyTorch: imports fine, fails when used
+            is_dummy = True
+
+        kind = DummyObject if placeholder else type
+        tf, utils = types.ModuleType("transformers"), types.ModuleType("transformers.utils")
+        for name in ("Sam2Model", "Sam2Processor", "Sam2VideoModel", "Sam2VideoProcessor"):
+            setattr(tf, name, kind(name, (), {}))
+        utils.is_torch_available, utils.is_torchvision_available = lambda: torch_on, lambda: vision_on
+        tf.utils = utils
+        mods = {"transformers": tf, "transformers.utils": utils, "torch": types.ModuleType("torch"),
+                "torchvision": types.ModuleType("torchvision") if vision_loads else None}  # None: the import fails
+        with mock.patch.dict(sys.modules, mods):
+            return colorize.pins_available()
+
+    def test_yes_when_everything_is_there(self):
+        self.assertIs(self.answer(), True)
+
+    def test_no_when_transformers_turned_pytorch_off(self):
+        self.assertIs(self.answer(torch_on=False, placeholder=True), False)
+
+    def test_no_when_a_class_is_only_a_placeholder(self):
+        self.assertIs(self.answer(placeholder=True), False)
+
+    def test_no_without_a_working_torchvision(self):
+        self.assertIs(self.answer(vision_on=False), False)
+        self.assertIs(self.answer(vision_loads=False), False)
+
+    def test_no_without_transformers(self):
+        with mock.patch.dict(sys.modules, {"transformers": None}):
+            self.assertIs(colorize.pins_available(), False)
+
+
 @unittest.skipIf(torch is None, "needs torch")
 class SamAlongsideRender(unittest.TestCase):
     """transformers swaps process-wide torch settings while it builds a model, so two threads must not load at once."""
