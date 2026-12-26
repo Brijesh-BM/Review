@@ -28,7 +28,7 @@ Whichever you choose, the heavy AI work can run on [GPU workers](../gpu-worker/R
    ```bash
    echo "DOMAIN=video.example.com" > .env
    docker compose up -d
-   docker compose logs revive4k      # shows the one-time setup code
+   docker compose logs revive        # shows the one-time setup code
    ```
 5. **Create the admin account.** Open `https://video.example.com` and enter the **setup code** from the log.
    - The code stops anyone else who finds the site first from claiming the admin account.
@@ -36,7 +36,7 @@ Whichever you choose, the heavy AI work can run on [GPU workers](../gpu-worker/R
 
 How the pieces fit together:
 - **HTTPS certificates:** Caddy fetches and renews them by itself.
-- **The data volume** (`revive4k-data`) holds the accounts, uploads and renders. Back it up.
+- **The data volume** (`revive-data`) holds the accounts, uploads and renders. Back it up. Docker puts the folder's name in front, for example `revive4k_revive-data`; `docker volume ls` shows it.
 - **Updating:** copy the new files over the old ones, then run `docker compose up -d --build`.
 
 ## B. Your own PC through a Cloudflare Tunnel
