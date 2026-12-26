@@ -25,9 +25,11 @@ COPY assets ./assets
 RUN if [ "$WITH_LOCAL_AI" = "1" ]; then \
       mkdir -p tools && cd tools \
       && curl -fsSL -o r.zip https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-ubuntu.zip \
+      && echo "e5aa6eb131234b87c0c51f82b89390f5e3e642b7b70f2b9bbe95b6a285a40c96  r.zip" | sha256sum -c - \
       && unzip -q r.zip -d realesrgan && rm r.zip && chmod +x realesrgan/realesrgan-ncnn-vulkan \
       && if [ -d /app/assets/ai-models ]; then cp -f /app/assets/ai-models/* realesrgan/models/ ; fi \
       && curl -fsSL -o f.zip https://github.com/nihui/rife-ncnn-vulkan/releases/download/20221029/rife-ncnn-vulkan-20221029-ubuntu.zip \
+      && echo "1e2c7ee7fa7daa326542d50622f0afedc80cf6f1858bda411d16385ffa5cdf68  f.zip" | sha256sum -c - \
       && unzip -q f.zip && mv rife-ncnn-vulkan-20221029-ubuntu rife && rm f.zip && chmod +x rife/rife-ncnn-vulkan ; fi
 
 ENV HOST=0.0.0.0 PORT=4000 REVIVE_DATA=/data NODE_ENV=production

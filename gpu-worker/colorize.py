@@ -33,16 +33,19 @@ import os
 import subprocess
 import threading
 import queue
-import urllib.request
 from pathlib import Path
 
 import numpy as np
 
-COLOR_MODELS = {
+import downloads
+
+COLOR_MODELS = {  # label, URL (a fixed revision), SHA-256 of the file
     "ddcolor_modelscope": ("Natural: DDColor, trained on the widest range of real photos",
-                           "https://huggingface.co/piddnad/ddcolor_modelscope/resolve/main/pytorch_model.bin"),
+                           "https://huggingface.co/piddnad/ddcolor_modelscope/resolve/060f67494e31883a4b13cb27f889f3154847ada4/pytorch_model.bin",
+                           "d81711971ec59200da26d5e8a1afae8dd3778d495ea8ad7a7dadc769f403f7e7"),
     "ddcolor_artistic": ("Vivid: DDColor Artistic, richer and bolder colour",
-                         "https://huggingface.co/piddnad/ddcolor_artistic/resolve/main/pytorch_model.bin"),
+                         "https://huggingface.co/piddnad/ddcolor_artistic/resolve/aa10f72fffc89a6658e37b48556050b4d9a26f63/pytorch_model.bin",
+                         "5a076e84efce59848394f572a105f7b78f7f6e917f615d1ee88537241b96dca3"),
 }
 DEFAULT_MODEL = "ddcolor_modelscope"
 SIZE = 512  # DDColor's training resolution
@@ -80,14 +83,8 @@ def list_models(models_dir: Path):
 def model_file(models_dir: Path, model_id: str) -> Path:
     if model_id not in COLOR_MODELS:
         raise ValueError(f"unknown colour model {model_id}")
-    d = models_dir / "color"  # own folder: not listed as an upscaling model
-    d.mkdir(parents=True, exist_ok=True)
-    f = d / f"{model_id}.pth"
-    if not f.exists():
-        tmp = f.with_suffix(".part")
-        urllib.request.urlretrieve(COLOR_MODELS[model_id][1], tmp)
-        tmp.replace(f)
-    return f
+    _, url, sha256 = COLOR_MODELS[model_id]
+    return downloads.fetch(url, models_dir / "color" / f"{model_id}.pth", sha256)  # own folder: not listed as an upscaling model
 
 
 _cache = {"id": None, "model": None, "installed": False}
@@ -245,6 +242,7 @@ def render(f, ab, amount):
 
 # ---------------------------------------------------------------- motion tracking (optical flow)
 _flow = {"model": None}
+RAFT_SHA256 = "ff5fadd56d26b40647388883af1547351ea17868b765c05b27231e72dd16a322"  # Raft_Large_Weights.C_T_SKHT_V2
 
 
 def flow_available() -> bool:
@@ -263,9 +261,13 @@ def temporal_mode() -> str:
 
 def _raft(dev):
     if _flow["model"] is None:
+        import torch
         from torchvision.models.optical_flow import Raft_Large_Weights, raft_large
+        weights = Raft_Large_Weights.C_T_SKHT_V2
+        # Put the checked file where torchvision looks before downloading.
+        downloads.fetch(weights.url, Path(torch.hub.get_dir()) / "checkpoints" / weights.url.rsplit("/", 1)[1], RAFT_SHA256)
         with MODEL_LOCK:
-            _flow["model"] = raft_large(weights=Raft_Large_Weights.DEFAULT, progress=False).to(dev).eval()
+            _flow["model"] = raft_large(weights=weights, progress=False).to(dev).eval()
     return _flow["model"]
 
 
@@ -317,7 +319,16 @@ def carry(own, own_mag, prev, prev_mag, v, alpha=ALPHA):
 
 
 # ---------------------------------------------------------------- colour pins (reference keyframes)
-PIN_MODEL = os.environ.get("COLOR_PIN_MODEL", "facebook/sam2.1-hiera-small")  # SAM 2.1 (Apache-2.0)
+DEFAULT_PIN_MODEL = "facebook/sam2.1-hiera-small"  # SAM 2.1 (Apache-2.0)
+PIN_MODEL = os.environ.get("COLOR_PIN_MODEL", DEFAULT_PIN_MODEL)
+PIN_REVISION = "ee5bba1d82bb8749febdf90f45e84b687142ba03"
+PIN_FILES = {  # SHA-256 of the default model's files at that revision
+    "config.json": "97ff9f65b76d107acda4247885f0a5555d0048850ae3c5f97183df289aaecde9",
+    "model.safetensors": "0a4067b11ce1e23d5229203f11c718a823060d15a4b23fa2372a7d4b77cbbc60",
+    "preprocessor_config.json": "6ebf229ee259368ce4a8d4f2fe893a72b053023710853e257253939e601f583d",
+    "processor_config.json": "f8a68e865cfad115c1c2763f3d93eca7b1c622da06da2a9273eb437fb2389b6d",
+    "video_preprocessor_config.json": "9fccfe5f464ec38c2f236d0e6a68e95511c80c22132fc2fa4b9f7b65f24fad95",
+}
 PIN_MEMORY = 16  # tracked frames kept per pin session (SAM 2 itself looks back 7)
 _sam = {"model": None, "proc": None}
 
@@ -328,6 +339,17 @@ def pins_available() -> bool:
         return True
     except Exception:
         return False
+
+
+def _pin_model(cache: str) -> str:
+    """What to load SAM 2 from: a folder of checked files, or the name of the model chosen with COLOR_PIN_MODEL."""
+    if PIN_MODEL != DEFAULT_PIN_MODEL:
+        return PIN_MODEL  # your own choice: there is no recorded hash to check it against
+    from huggingface_hub import hf_hub_download
+    for name, sha256 in PIN_FILES.items():
+        f = Path(hf_hub_download(PIN_MODEL, name, revision=PIN_REVISION, cache_dir=cache))
+        downloads.verify(f, sha256)
+    return str(f.parent)
 
 
 def predict_single_mask(arr: np.ndarray, prompt: dict, models_dir: Path, dev) -> np.ndarray:
@@ -366,8 +388,9 @@ def predict_single_mask(arr: np.ndarray, prompt: dict, models_dir: Path, dev) ->
         with MODEL_LOCK:
             if _sam_img["model"] is None:
                 cache = str(models_dir / "sam2")
-                _sam_img["proc"] = Sam2Processor.from_pretrained(PIN_MODEL, cache_dir=cache)
-                _sam_img["model"] = Sam2Model.from_pretrained(PIN_MODEL, cache_dir=cache).to(dev).eval()
+                source = _pin_model(cache)
+                _sam_img["proc"] = Sam2Processor.from_pretrained(source, cache_dir=cache)
+                _sam_img["model"] = Sam2Model.from_pretrained(source, cache_dir=cache).to(dev).eval()
         proc, model = _sam_img["proc"], _sam_img["model"]
         inputs = proc(images=arr, return_tensors="pt", **kwargs).to(dev)
         with torch.inference_mode():
@@ -386,8 +409,9 @@ def _sam2(models_dir: Path, dev):
         from transformers import Sam2VideoModel, Sam2VideoProcessor
         cache = str(models_dir / "sam2")
         with MODEL_LOCK:
-            _sam["proc"] = Sam2VideoProcessor.from_pretrained(PIN_MODEL, cache_dir=cache)
-            _sam["model"] = Sam2VideoModel.from_pretrained(PIN_MODEL, cache_dir=cache).to(dev).eval()
+            source = _pin_model(cache)
+            _sam["proc"] = Sam2VideoProcessor.from_pretrained(source, cache_dir=cache)
+            _sam["model"] = Sam2VideoModel.from_pretrained(source, cache_dir=cache).to(dev).eval()
     return _sam["model"], _sam["proc"]
 
 

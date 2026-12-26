@@ -15,12 +15,12 @@ import subprocess
 import sys
 import threading
 import time
-import urllib.request
 from pathlib import Path
 
 import numpy as np
 
 import colorize
+import downloads
 import dust
 RBVSR_ID = "RealBasicVSR_x4"  # same as realbasicvsr.MODEL_ID; that module needs torch, so it is imported only when used
 
@@ -38,36 +38,54 @@ SEEDVR2_EXTRA = os.environ.get("SEEDVR2_EXTRA_ARGS", "")  # e.g. "--blocks_to_sw
 SEEDVR2_PERSISTENT = os.environ.get("SEEDVR2_PERSISTENT", "1") != "0"
 FACE_HALF = os.environ.get("FACE_HALF", "1") != "0"
 
-# Models downloaded automatically on first use. Drop any other .pth/.safetensors into models/ to add it.
+# Models downloaded automatically on first use: (label, URL, SHA-256 of the file). Drop any other .pth/.safetensors into models/ to add it.
 KNOWN_MODELS = {
     "realesr-general-x4v3": ("Real-ESRGAN General v3: real footage, fast",
-                             "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-general-x4v3.pth"),
+                             "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-general-x4v3.pth",
+                             "8dc7edb9ac80ccdc30c3a5dca6616509367f05fbc184ad95b731f05bece96292"),
     "RealESRGAN_x4plus": ("Real-ESRGAN x4plus: strongest texture rebuild",
-                          "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.0/RealESRGAN_x4plus.pth"),
+                          "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.0/RealESRGAN_x4plus.pth",
+                          "4fa0d38905f75ac06eb49a7951b426670021be3018265fd191d2125df9d682f1"),
     "RealESRGAN_x2plus": ("Real-ESRGAN x2plus: gentle 2x for HD sources",
-                          "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.1/RealESRGAN_x2plus.pth"),
+                          "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.1/RealESRGAN_x2plus.pth",
+                          "49fafd45f8fd7aa8d31ab2a22d14d91b536c34494a5cfe31eb5d89c2fa266abb"),
     "realesr-animevideov3": ("AnimeVideo v3: animation",
-                             "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-animevideov3.pth"),
+                             "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-animevideov3.pth",
+                             "b8a8376811077954d82ca3fcf476f1ac3da3e8a68a4f4d71363008000a18b75d"),
     # Trained on compressed, blurry and noisy input (web downloads, re-encodes), not only clean film.
     "realesr-general-wdn-x4v3": ("Real-ESRGAN General v3 (denoise): compressed web video, fast",
-                                 "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-general-wdn-x4v3.pth"),
+                                 "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-general-wdn-x4v3.pth",
+                                 "1641f8c4464b9f097c9fdda5589273713f67cf59f3d909e0bd688f0cee269dca"),
     "BSRGANx2": ("BSRGAN 2x: blurry, compressed HD to 4K",
-                 "https://github.com/cszn/KAIR/releases/download/v1.0/BSRGANx2.pth"),
+                 "https://github.com/cszn/KAIR/releases/download/v1.0/BSRGANx2.pth",
+                 "614f68bcafcf123a1ea51cc75ae5741640a8b1d49dd75757ad3ad531f772c736"),
     "BSRGAN": ("BSRGAN 4x: blurry, compressed low-resolution video",
-               "https://github.com/cszn/KAIR/releases/download/v1.0/BSRGAN.pth"),
+               "https://github.com/cszn/KAIR/releases/download/v1.0/BSRGAN.pth",
+               "5d505a0766160921e0388d76e1ddf08cb114303990f9080432bf2b1c988b1c54"),
     "SwinIR_RealSR_x2": ("SwinIR 2x: sharpest for compressed HD, slow",
-                         "https://github.com/JingyunLiang/SwinIR/releases/download/v0.0/003_realSR_BSRGAN_DFO_s64w8_SwinIR-M_x2_GAN.pth"),
+                         "https://github.com/JingyunLiang/SwinIR/releases/download/v0.0/003_realSR_BSRGAN_DFO_s64w8_SwinIR-M_x2_GAN.pth",
+                         "f397408977a3e07eb06afb7238d453a12ef35ebab7328a54241f307860dbe342"),
     # Video-aware: uses the neighbouring frames (see realbasicvsr.py). Official checkpoint, slimmed on download.
     RBVSR_ID: ("RealBasicVSR: video-aware, uses neighbouring frames (SD and low-res sources)",
-                            "https://www.dropbox.com/s/eufigxmmkv5woop/RealBasicVSR.pth?dl=1"),
+                            "https://www.dropbox.com/s/eufigxmmkv5woop/RealBasicVSR.pth?dl=1",
+                            "f2d73c0fe3e33869c812f608be77cbdbfc356443b718b78c9a6cb97027ce5de7"),
 }
 FACE_MODEL_ID = "GFPGANv1.4"
 FACE_MODELS = {
     FACE_MODEL_ID: ("GFPGAN v1.4: face restoration",
-                    "https://github.com/TencentARC/GFPGAN/releases/download/v1.3.4/GFPGANv1.4.pth"),
+                    "https://github.com/TencentARC/GFPGAN/releases/download/v1.3.4/GFPGANv1.4.pth",
+                    "e2cd4703ab14f4d01fd1383a8a8b266f9a5833dacee8e6a79d3bf21a1b6be5ad"),
     # Apache-2.0. Rebuilds very blurry faces more strongly. (CodeFormer is non-commercial only, so not offered.)
     "RestoreFormer": ("RestoreFormer: stronger repair for very blurry faces",
-                      "https://github.com/TencentARC/GFPGAN/releases/download/v1.3.4/RestoreFormer.pth"),
+                      "https://github.com/TencentARC/GFPGAN/releases/download/v1.3.4/RestoreFormer.pth",
+                      "07404d446d62ca3d5ed38b1de09a947a1e77d46dbccec961a74d713a8f24ace0"),
+}
+# Used by facexlib to find and outline faces.
+FACE_TOOLS = {
+    "detection_Resnet50_Final.pth": ("https://github.com/xinntao/facexlib/releases/download/v0.1.0/detection_Resnet50_Final.pth",
+                                     "6d1de9c2944f2ccddca5f5e010ea5ae64a39845a86311af6fdf30841b0a5a16d"),
+    "parsing_parsenet.pth": ("https://github.com/xinntao/facexlib/releases/download/v0.2.2/parsing_parsenet.pth",
+                             "3d558d8d0e42c20224f13cf5a29c79eba2d59913419f945545d8cf7b72920de2"),
 }
 FACE_CHOICES = {"gfpgan": FACE_MODEL_ID, "restoreformer": "RestoreFormer"}
 SEEDVR2_MODELS = {
@@ -348,22 +366,25 @@ _model_cache = {"id": None, "model": None}
 
 def ensure_model_file(model_id: str) -> Path:
     MODELS.mkdir(parents=True, exist_ok=True)
-    for ext in (".pth", ".safetensors", ".pt", ".ckpt"):
+    known = {**KNOWN_MODELS, **FACE_MODELS}.get(model_id)
+    dest = MODELS / f"{model_id}.pth"
+    if model_id == RBVSR_ID and not dest.exists():  # keep only the network used for upscaling (210 MB -> 25 MB)
+        full = downloads.fetch(known[1], MODELS / f"{model_id}.full", known[2])
+        import realbasicvsr
+        tmp = MODELS / f"{model_id}.part"
+        realbasicvsr.slim_weights(full, tmp)
+        tmp.replace(dest)
+        full.unlink()
+    if model_id == RBVSR_ID:
+        return dest  # its weights are checked when they are loaded (realbasicvsr.VideoUpscaler)
+    if known and dest.exists():
+        return downloads.fetch(known[1], dest, known[2])
+    for ext in (".pth", ".safetensors", ".pt", ".ckpt"):  # your own models
         if (MODELS / f"{model_id}{ext}").exists():
             return MODELS / f"{model_id}{ext}"
-    registry = {**KNOWN_MODELS, **FACE_MODELS}
-    if model_id not in registry:
+    if not known:
         raise ValueError(f"model {model_id} not found in {MODELS}")
-    dest = MODELS / f"{model_id}.pth"
-    tmp = dest.with_suffix(".part")
-    urllib.request.urlretrieve(registry[model_id][1], tmp)
-    if model_id == RBVSR_ID:  # keep only the network used for upscaling (210 MB -> 25 MB)
-        import realbasicvsr
-        realbasicvsr.slim_weights(tmp, dest)
-        tmp.unlink(missing_ok=True)
-    else:
-        tmp.replace(dest)
-    return dest
+    return downloads.fetch(known[1], dest, known[2])
 
 
 # ---------------------------------------------------------------- face restoration (GFPGAN)
@@ -400,9 +421,14 @@ def _face_tools(scale: int, model_id: str = FACE_MODEL_ID):
         _face["model"] = desc.model
     if _face["helper"] is None or _face["scale"] != scale:
         # Faces are found on the original frame and pasted onto the AI-upscaled frame (x scale).
+        # facexlib downloads its own models without checking them: put checked ones where it looks first.
+        import facexlib
+        weights = Path(facexlib.__file__).parent / "weights"
+        for name, (url, sha256) in FACE_TOOLS.items():
+            downloads.fetch(url, weights / name, sha256)
         with colorize.MODEL_LOCK:
             _face["helper"] = FaceRestoreHelper(scale, face_size=512, crop_ratio=(1, 1), det_model="retinaface_resnet50",
-                                                save_ext="png", use_parse=True, device=dev)
+                                                save_ext="png", use_parse=True, device=dev, model_rootpath=str(weights))
         _face["scale"] = scale
     return _face["model"], _face["helper"]
 

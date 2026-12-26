@@ -10,6 +10,7 @@ PyTorch so no mmcv/mmedit install is needed; it loads the official checkpoint un
 Built for low-resolution sources (SD, VHS, DVD, old web video): its 4x output of a full-HD source is 8K-sized
 and needs a lot of GPU memory, so HD sources are better served by an image model with 2x (BSRGAN 2x, SwinIR 2x).
 """
+import hashlib
 from collections import deque
 from pathlib import Path
 
@@ -18,6 +19,7 @@ import torch.nn.functional as F
 from torch import nn
 
 MODEL_ID = "RealBasicVSR_x4"
+WEIGHTS_SHA256 = "a8d89903799991fda6aba17f7fd8bfc05a25a9c7d59b1a606807b28929381f9d"  # weights_sha256() of the generator in the official checkpoint
 
 
 def flow_warp(x, flow, padding_mode="zeros"):
@@ -171,13 +173,22 @@ class RealBasicVSRNet(nn.Module):
 
 def slim_weights(src: Path, dest: Path):
     """The official file (210 MB) also holds the training discriminator and optimiser: keep the EMA generator only."""
-    ck = torch.load(str(src), map_location="cpu", weights_only=False)
+    ck = torch.load(str(src), map_location="cpu", weights_only=True)  # True: a file cannot run code while loading
     sd = ck.get("state_dict", ck)
     pre = "generator_ema." if any(k.startswith("generator_ema.") for k in sd) else "generator."
     out = {k[len(pre):]: v for k, v in sd.items() if k.startswith(pre)}
     if not out:  # already slim
         out = sd
     torch.save(out, str(dest))
+
+
+def weights_sha256(sd) -> str:
+    """Hash of the weights themselves. A slimmed file has no fixed hash: its bytes depend on the PyTorch version."""
+    h = hashlib.sha256()
+    for k in sorted(sd):
+        h.update(f"{k} {sd[k].dtype} {tuple(sd[k].shape)}\n".encode())
+        h.update(sd[k].contiguous().numpy().tobytes())
+    return h.hexdigest()
 
 
 class VideoUpscaler:
@@ -187,7 +198,11 @@ class VideoUpscaler:
 
     def __init__(self, path: Path, device):
         net = RealBasicVSRNet()
-        net.load_state_dict(torch.load(str(path), map_location="cpu", weights_only=True), strict=True)
+        sd = torch.load(str(path), map_location="cpu", weights_only=True)
+        if weights_sha256(sd) != WEIGHTS_SHA256:
+            raise RuntimeError(f"{path} is damaged or is not the official model (SHA-256 of its weights does not match). "
+                               "Delete it to download it again.")
+        net.load_state_dict(sd, strict=True)
         self.model = net.eval().to(device)
         self.device = device
 

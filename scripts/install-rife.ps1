@@ -4,10 +4,13 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $dest = Join-Path $root 'tools\rife'
 $url = 'https://github.com/nihui/rife-ncnn-vulkan/releases/download/20221029/rife-ncnn-vulkan-20221029-windows.zip'
+$sha256 = 'd8e4d772d26cd8006ef0ad0bc82eb191b53c68677d1ae2f42506d74cbbbea606'
 $zip = Join-Path $env:TEMP 'rife-ncnn-vulkan.zip'
 
 Write-Host "Downloading RIFE ncnn-vulkan..."
 Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing
+$got = (Get-FileHash -Algorithm SHA256 $zip).Hash
+if ($got -ne $sha256) { Remove-Item $zip; throw "Download refused: SHA-256 is $got, expected $sha256" }
 if (Test-Path $dest) { Remove-Item -Recurse -Force $dest }
 New-Item -ItemType Directory -Force $dest | Out-Null
 Expand-Archive -Path $zip -DestinationPath $dest -Force
