@@ -22,7 +22,7 @@ import numpy as np
 
 import colorize
 import dust
-import realbasicvsr
+RBVSR_ID = "RealBasicVSR_x4"  # same as realbasicvsr.MODEL_ID; that module needs torch, so it is imported only when used
 
 ROOT = Path(__file__).resolve().parent
 MODELS = Path(os.environ.get("WORKER_MODELS", ROOT / "models"))
@@ -58,7 +58,7 @@ KNOWN_MODELS = {
     "SwinIR_RealSR_x2": ("SwinIR 2x: sharpest for compressed HD, slow",
                          "https://github.com/JingyunLiang/SwinIR/releases/download/v0.0/003_realSR_BSRGAN_DFO_s64w8_SwinIR-M_x2_GAN.pth"),
     # Video-aware: uses the neighbouring frames (see realbasicvsr.py). Official checkpoint, slimmed on download.
-    realbasicvsr.MODEL_ID: ("RealBasicVSR: video-aware, uses neighbouring frames (SD and low-res sources)",
+    RBVSR_ID: ("RealBasicVSR: video-aware, uses neighbouring frames (SD and low-res sources)",
                             "https://www.dropbox.com/s/eufigxmmkv5woop/RealBasicVSR.pth?dl=1"),
 }
 FACE_MODEL_ID = "GFPGANv1.4"
@@ -357,7 +357,8 @@ def ensure_model_file(model_id: str) -> Path:
     dest = MODELS / f"{model_id}.pth"
     tmp = dest.with_suffix(".part")
     urllib.request.urlretrieve(registry[model_id][1], tmp)
-    if model_id == realbasicvsr.MODEL_ID:  # keep only the network used for upscaling (210 MB -> 25 MB)
+    if model_id == RBVSR_ID:  # keep only the network used for upscaling (210 MB -> 25 MB)
+        import realbasicvsr
         realbasicvsr.slim_weights(tmp, dest)
         tmp.unlink(missing_ok=True)
     else:
@@ -443,7 +444,8 @@ def load_spandrel(model_id: str):
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
     dev = torch_device()
-    if model_id == realbasicvsr.MODEL_ID:  # video-aware model: not a spandrel architecture
+    if model_id == RBVSR_ID:  # video-aware model: not a spandrel architecture
+        import realbasicvsr
         desc = realbasicvsr.VideoUpscaler(ensure_model_file(model_id), dev)
         if dev.type == "cuda":
             desc.half()

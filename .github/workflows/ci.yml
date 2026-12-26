@@ -26,7 +26,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Check Python syntax
-        run: python -m py_compile gpu-worker/worker.py gpu-worker/engines.py gpu-worker/colorize.py gpu-worker/dust.py gpu-worker/steady.py gpu-worker/smoke_test.py
+        run: python -m py_compile gpu-worker/worker.py gpu-worker/engines.py gpu-worker/colorize.py gpu-worker/dust.py gpu-worker/steady.py gpu-worker/realbasicvsr.py gpu-worker/smoke_test.py
       - name: Install minimal worker deps & run CPU smoke test
         run: |
           pip install --quiet fastapi uvicorn python-multipart Pillow numpy cryptography
