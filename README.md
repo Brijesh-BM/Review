@@ -44,7 +44,7 @@ How the GPU worker engine splits the work:
 You can add as many workers as you like on the **GPU workers** page:
 - **Load balancing:** segments are spread across all of them.
 - **Failover:** a worker that goes offline mid-movie has its segments moved to another worker.
-- **Short outages:** if every worker is briefly down, segments wait up to 2 minutes before counting as failed.
+- **Short outages:** if every worker is briefly down, segments wait up to 15 minutes (`REMOTE_OUTAGE_SECONDS`) before counting as failed, time enough to restart a Kaggle worker and paste its new address.
 
 ## What it does to the footage
 
@@ -183,6 +183,7 @@ To go faster:
 | `MAX_ACTIVE_JOBS` / `LOCAL_SLOTS` | `4` / `2` | Jobs sharing the machine / segments rendering at once on this computer |
 | `REVIVE_DATA` | `./data` | Where uploads, work files and outputs are stored. Put it on a large drive |
 | `SEGMENT_SECONDS` / `AI_SEGMENT_SECONDS` / `REMOTE_SEGMENT_SECONDS` | `60` / `10` / `20` | Segment length per engine |
+| `REMOTE_TRANSPORT` | `auto` | How pieces travel to GPU workers. `auto`: lossless on your own network; for a worker on the internet (Kaggle, cloud, Cloudflare tunnel) a visually lossless H.264 about 12× smaller, which fits Cloudflare’s 100 MB upload limit. Or force `lossless` / `compact` |
 | `WORKERS` | auto (AI 2, Classic 1) | Segments one job may run in parallel |
 | `AI_GPU` | `auto` | GPU id(s) for Real-ESRGAN, e.g. `0` or `0,1` |
 | `FFMPEG` / `FFPROBE` | from PATH | Custom FFmpeg binaries |

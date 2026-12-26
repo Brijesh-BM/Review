@@ -41,7 +41,7 @@
         <li><b>1</b> Upload or drop clips</li><li><b>2</b> Pin true colours</li><li><b>3</b> Compare frame-by-frame</li><li><b>4</b> Export 4K or wipe reel</li>
       </ul>
       <div class="landing-ctas">
-        <a class="btn primary" href="#authForm">Get started</a>
+        <a class="btn primary" href="#authForm">Get started<span class="go" aria-hidden="true">→</span></a>
         <a class="btn ghost" href="/faq.html">How it works</a>
       </div>
     </div>
@@ -49,9 +49,9 @@
       <div class="demo-stage" id="demoStage" role="slider" tabindex="0" aria-label="Interactive before and after restoration demo" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50">
         <canvas id="demoCanvas" width="800" height="500"></canvas>
         <div class="divider" id="demoDivider" style="left:50%"><span>⟷</span></div>
-        <div class="tag l">1960s B&amp;W / Noisy</div><div class="tag r">Revive + Colour Pins</div>
+        <div class="tag l">Worn film</div><div class="tag r">Restored</div>
       </div>
-      <p class="muted small" style="margin:8px 0 0;text-align:center">Drag slider (or use ← / → arrow keys) to compare simulated archival cleanup &amp; guided colour.</p>
+      <p class="muted small" style="margin:8px 0 0;text-align:center">Drag slider (or use ← / → arrow keys) to compare. This scene is an illustration, not a real render.</p>
     </div>
   </div>
 
@@ -167,6 +167,11 @@
             <span class="muted small" id="faceNote"></span></label>
           <div class="seg" data-k="faceRestore"><button data-v="0">Off</button><button data-v="0.5">Natural</button><button data-v="0.8">Strong</button></div>
         </div>
+        <div class="field" id="faceModelField" hidden>
+          <label>Face model <i class="tip" title="GFPGAN keeps faces closest to the person and suits most footage. RestoreFormer rebuilds very blurry faces (heavily compressed or far away) more strongly. Compare both with a test clip of a close-up.">?</i>
+            <span class="muted small" id="faceModelNote"></span></label>
+          <div class="seg" data-k="faceModel"><button data-v="gfpgan">GFPGAN</button><button data-v="restoreformer">RestoreFormer</button></div>
+        </div>
         <div class="field col" id="remoteModelField">
           <label>Worker model <span class="muted small" id="remoteGpus"></span></label>
           <div class="seg wrap" id="remoteModels"></div>
@@ -209,6 +214,8 @@
             <input type="range" data-k="chromaShift" min="-10" max="10" step="1"></div>
           <div class="field"><label>Compression artifacts <i class="tip" title="Smooths 8×8 MPEG/JPEG blocking and mosquito noise around edges.">?</i></label>
             <div class="seg" data-k="deblock"><button data-v="0">Off</button><button data-v="1">Normal</button><button data-v="2">Strong</button></div></div>
+          <div class="field"><label>Banding <i class="tip" title="Low-bitrate files turn smooth skies, walls and dark shadows into stripy steps. This smooths only the nearly flat areas, so edges and texture stay sharp.">?</i></label>
+            <div class="seg" data-k="deband"><button data-v="0">Off</button><button data-v="1">Normal</button><button data-v="2">Strong</button></div></div>
           <div class="field"><label>Noise reduction <i class="tip" title="Spatial + temporal denoise. Colour noise is reduced harder than detail.">?</i></label>
             <div class="seg" data-k="denoise"><button data-v="0">Off</button><button data-v="1">Light</button><button data-v="2">Medium</button><button data-v="3">Strong</button></div></div>
           <div class="field"><label>Dust &amp; speckle cleanup <i class="tip" title="Removes single-frame specks and dirt from film. With the NVIDIA GPU worker it is motion-compensated: only the specks are repaired, moving edges, film grain and real flashes stay untouched. On this computer it is a plain 3-frame median, which also softens fast motion and removes one-frame flashes: leave it off for modern footage.">?</i></label>
@@ -240,11 +247,21 @@
         </details>
 
         <details class="group pro-only" id="soundGroup">
-          <summary>Sound <em>hiss, clicks, mains hum</em></summary>
+          <summary>Sound <em>hiss, clicks, hum, sync, loudness</em></summary>
           <div class="field"><label>Restore sound <i class="tip" title="Off keeps the original soundtrack exactly. Light lowers steady tape/optical hiss. Old film lowers hiss a little more and repairs isolated clicks. Both preserve lip sync and loudness.">?</i></label>
             <div class="seg" data-k="audioClean"><button data-v="off">Off</button><button data-v="light">Light</button><button data-v="film">Old film</button></div></div>
           <div class="field"><label>Mains hum notch <i class="tip" title="Removes 50 Hz (India/Europe/PAL) or 60 Hz (US/NTSC) electrical buzz and its 2nd/3rd harmonics.">?</i></label>
             <div class="seg" data-k="humRemove"><button data-v="off">Off</button><button data-v="50">50 Hz</button><button data-v="60">60 Hz</button></div></div>
+          <div class="field slider"><label>Audio sync <output data-o="audioOffset"></output> <i class="tip" title="Sound early or late by the same amount through the whole video. If people's lips move after you hear them, move the slider right (plays the sound later); if you hear them late, move it left. Check it with a test clip of someone talking.">?</i></label>
+            <input type="range" data-k="audioOffset" min="-5" max="5" step="0.05"></div>
+          <div class="field"><label>Drift fix <i class="tip" title="Sound that starts in sync but slowly runs ahead or behind, usually because the video was converted between frame rates. If the sound falls further behind as the video goes on, choose + (plays it faster); if it gets further ahead, choose −. 0.1% is the 24 / 23.976 fps difference (about 3 seconds per hour); 4% is 25 / 24 fps (PAL), which also fixes the raised voice pitch.">?</i></label>
+            <div class="seg" data-k="audioDrift"><button data-v="off">Off</button><button data-v="fast01">+0.1%</button><button data-v="slow01">−0.1%</button><button data-v="fast4">+4%</button><button data-v="slow4">−4%</button></div></div>
+          <div class="field"><label>Loudness <i class="tip" title="Evens out the volume to a standard level. Normal is the level used for TV and films (EBU R128). Even also narrows the gap between quiet speech and loud action, for watching at home or at night.">?</i></label>
+            <div class="seg" data-k="audioLoud"><button data-v="off">Off</button><button data-v="normal">Normal</button><button data-v="even">Even</button></div></div>
+          <div class="field"><label>Distortion repair <i class="tip" title="Repairs crackly, harsh sound where the recording was too loud and the peaks were cut off (clipping). Leaves clean sound unchanged.">?</i></label>
+            <label class="switch"><input type="checkbox" data-k="audioDeclip"><span></span></label></div>
+          <div class="field" id="audioTracksField" hidden><label>Audio tracks <i class="tip" title="This video has more than one soundtrack (for example several languages). Keep only the ones you want; at least one stays.">?</i></label>
+            <div class="seg wrap" id="audioTracks"></div></div>
         </details>
 
         <details class="group pro-only" id="outputGroup">
@@ -384,6 +401,7 @@
 
 <div class="toast" id="toast" hidden></div>
 <script src="/site.js"></script>
+<script src="/motion.js"></script>
 <script src="/geometry.js"></script>
 <script src="/app.js"></script>
 </body>

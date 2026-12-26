@@ -22,6 +22,7 @@ import numpy as np
 
 import colorize
 import dust
+import realbasicvsr
 
 ROOT = Path(__file__).resolve().parent
 MODELS = Path(os.environ.get("WORKER_MODELS", ROOT / "models"))
@@ -47,12 +48,28 @@ KNOWN_MODELS = {
                           "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.1/RealESRGAN_x2plus.pth"),
     "realesr-animevideov3": ("AnimeVideo v3: animation",
                              "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-animevideov3.pth"),
+    # Trained on compressed, blurry and noisy input (web downloads, re-encodes), not only clean film.
+    "realesr-general-wdn-x4v3": ("Real-ESRGAN General v3 (denoise): compressed web video, fast",
+                                 "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-general-wdn-x4v3.pth"),
+    "BSRGANx2": ("BSRGAN 2x: blurry, compressed HD to 4K",
+                 "https://github.com/cszn/KAIR/releases/download/v1.0/BSRGANx2.pth"),
+    "BSRGAN": ("BSRGAN 4x: blurry, compressed low-resolution video",
+               "https://github.com/cszn/KAIR/releases/download/v1.0/BSRGAN.pth"),
+    "SwinIR_RealSR_x2": ("SwinIR 2x: sharpest for compressed HD, slow",
+                         "https://github.com/JingyunLiang/SwinIR/releases/download/v0.0/003_realSR_BSRGAN_DFO_s64w8_SwinIR-M_x2_GAN.pth"),
+    # Video-aware: uses the neighbouring frames (see realbasicvsr.py). Official checkpoint, slimmed on download.
+    realbasicvsr.MODEL_ID: ("RealBasicVSR: video-aware, uses neighbouring frames (SD and low-res sources)",
+                            "https://www.dropbox.com/s/eufigxmmkv5woop/RealBasicVSR.pth?dl=1"),
 }
 FACE_MODEL_ID = "GFPGANv1.4"
 FACE_MODELS = {
     FACE_MODEL_ID: ("GFPGAN v1.4: face restoration",
                     "https://github.com/TencentARC/GFPGAN/releases/download/v1.3.4/GFPGANv1.4.pth"),
+    # Apache-2.0. Rebuilds very blurry faces more strongly. (CodeFormer is non-commercial only, so not offered.)
+    "RestoreFormer": ("RestoreFormer: stronger repair for very blurry faces",
+                      "https://github.com/TencentARC/GFPGAN/releases/download/v1.3.4/RestoreFormer.pth"),
 }
+FACE_CHOICES = {"gfpgan": FACE_MODEL_ID, "restoreformer": "RestoreFormer"}
 SEEDVR2_MODELS = {
     "seedvr2_ema_3b_fp8_e4m3fn.safetensors": "SeedVR2 3B FP8: 12-16 GB GPUs",
     "seedvr2_ema_3b_fp16.safetensors": "SeedVR2 3B FP16: 24 GB GPUs",
@@ -131,7 +148,8 @@ def describe():
         "gpus": gpus,
         "encoders": sorted(ffmpeg_encoders()),
         "engines": {
-            "spandrel": {"available": True, "models": list_models(), "faces": face_available()},
+            "spandrel": {"available": True, "models": list_models(), "faces": face_available(),
+                         "face_models": list(FACE_CHOICES) if face_available() else []},
             "seedvr2": {"available": seedvr2_available(),
                         "models": [{"id": k, "label": v} for k, v in SEEDVR2_MODELS.items()] if seedvr2_available() else []},
             # Not upscalers: optional first stages (work with both engines).
@@ -242,6 +260,7 @@ def validate(p: dict) -> dict:
         "shimmer": num("shimmer", 0, 2, 0, integer=True),
         "strength": num("strength", 0.5, 1, 1),
         "face": num("face", 0, 1, 0) if engine == "spandrel" else 0.0,  # SeedVR2 restores faces itself
+        "face_model": FACE_CHOICES.get(str(p.get("face_model") or "gfpgan"), FACE_MODEL_ID),
         "tile": num("tile", 0, 4096, 0, integer=True),
     }
 
@@ -338,12 +357,16 @@ def ensure_model_file(model_id: str) -> Path:
     dest = MODELS / f"{model_id}.pth"
     tmp = dest.with_suffix(".part")
     urllib.request.urlretrieve(registry[model_id][1], tmp)
-    tmp.replace(dest)
+    if model_id == realbasicvsr.MODEL_ID:  # keep only the network used for upscaling (210 MB -> 25 MB)
+        realbasicvsr.slim_weights(tmp, dest)
+        tmp.unlink(missing_ok=True)
+    else:
+        tmp.replace(dest)
     return dest
 
 
 # ---------------------------------------------------------------- face restoration (GFPGAN)
-_face = {"model": None, "helper": None, "scale": None}
+_face = {"model": None, "id": None, "arch": None, "helper": None, "scale": None}
 
 
 def face_available():
@@ -355,14 +378,16 @@ def face_available():
         return False
 
 
-def _face_tools(scale: int):
+def _face_tools(scale: int, model_id: str = FACE_MODEL_ID):
     import torch
     from facexlib.utils.face_restoration_helper import FaceRestoreHelper
     from spandrel import ModelLoader
 
     dev = torch_device()
-    if _face["model"] is None:
-        desc = ModelLoader(device=dev).load_from_file(str(ensure_model_file(FACE_MODEL_ID)))
+    if _face["model"] is None or _face["id"] != model_id:
+        _face["model"] = None
+        desc = ModelLoader(device=dev).load_from_file(str(ensure_model_file(model_id)))
+        _face["id"], _face["arch"] = model_id, desc.architecture.name
         desc.eval()
         if FACE_HALF and dev.type == "cuda" and getattr(desc, "supports_half", False):
             try:
@@ -378,12 +403,13 @@ def _face_tools(scale: int):
     return _face["model"], _face["helper"]
 
 
-def restore_faces(orig_rgb: np.ndarray, up_rgb: np.ndarray, scale: int, weight: float) -> np.ndarray:
-    """GFPGAN v1.4 on every face. weight 0..1 blends the restored face with the original crop."""
+def restore_faces(orig_rgb: np.ndarray, up_rgb: np.ndarray, scale: int, weight: float, model_id: str = FACE_MODEL_ID) -> np.ndarray:
+    """GFPGAN v1.4 or RestoreFormer on every face. weight 0..1 blends the restored face with the original crop."""
     import cv2
     import torch
 
-    model, helper = _face_tools(scale)
+    model, helper = _face_tools(scale, model_id)
+    gfpgan = _face["arch"] == "GFPGAN"
     dtype = next(model.parameters()).dtype
     helper.clean_all()
     helper.read_image(np.ascontiguousarray(orig_rgb[:, :, ::-1]))  # facexlib works in BGR
@@ -396,7 +422,7 @@ def restore_faces(orig_rgb: np.ndarray, up_rgb: np.ndarray, scale: int, weight: 
             t = torch.from_numpy(np.ascontiguousarray(crop[:, :, ::-1])).to(dev).permute(2, 0, 1).to(dtype).div(255)
             t = t.sub(0.5).div(0.5).unsqueeze(0)
             # randomize_noise=False keeps the same face identical from frame to frame (no flicker).
-            out = model(t, return_rgb=False, randomize_noise=False)[0]
+            out = model(t, return_rgb=False, randomize_noise=False)[0] if gfpgan else model(t)[0]
             out = out.float().clamp(-1, 1).add(1).div(2)[0].permute(1, 2, 0).cpu().numpy()
             restored = np.ascontiguousarray((out[:, :, ::-1] * 255).round().astype(np.uint8))
             if weight < 0.999:
@@ -417,6 +443,12 @@ def load_spandrel(model_id: str):
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
     dev = torch_device()
+    if model_id == realbasicvsr.MODEL_ID:  # video-aware model: not a spandrel architecture
+        desc = realbasicvsr.VideoUpscaler(ensure_model_file(model_id), dev)
+        if dev.type == "cuda":
+            desc.half()
+        _model_cache.update(id=model_id, model=desc)
+        return desc
     desc = ModelLoader(device=dev).load_from_file(str(ensure_model_file(model_id)))
     if not isinstance(desc, ImageModelDescriptor):
         raise ValueError(f"{model_id} is not an image super-resolution model")
@@ -495,30 +527,42 @@ def run_spandrel(p, inp: Path, out: Path, progress, cancelled):
     wt.start()
 
     tile, done = p["tile"], 0
+
+    def frames():
+        while (b := inq.get()) is not None:
+            if cancelled():
+                raise Cancelled()
+            if errors:
+                raise RuntimeError(f"encoder failed: {tail(log)}")
+            t = torch.from_numpy(np.frombuffer(b, np.uint8).reshape(h, w, 3)).to(dev)
+            yield b, t.permute(2, 0, 1).unsqueeze(0).to(dtype).div_(255)
+
+    def upscaled():
+        nonlocal tile
+        if hasattr(model, "stream"):  # video-aware model: works on runs of frames
+            yield from model.stream(frames(), w, h)
+            return
+        for b, x in frames():
+            while True:
+                try:
+                    y = infer(model, x, tile)
+                    break
+                except torch.cuda.OutOfMemoryError:
+                    torch.cuda.empty_cache()
+                    tile = 512 if tile == 0 else tile // 2
+                    if tile < 64:
+                        raise
+            yield b, x, y
+
     try:
         with torch.inference_mode():
-            while (buf := inq.get()) is not None:
-                if cancelled():
-                    raise Cancelled()
-                if errors:
-                    raise RuntimeError(f"encoder failed: {tail(log)}")
-                x = torch.from_numpy(np.frombuffer(buf, np.uint8).reshape(h, w, 3)).to(dev)
-                x = x.permute(2, 0, 1).unsqueeze(0).to(dtype).div_(255)
-                while True:
-                    try:
-                        y = infer(model, x, tile)
-                        break
-                    except torch.cuda.OutOfMemoryError:
-                        torch.cuda.empty_cache()
-                        tile = 512 if tile == 0 else tile // 2
-                        if tile < 64:
-                            raise
+            for buf, x, y in upscaled():
                 if p["strength"] < 0.999:  # AI strength: mix in a plain bicubic enlargement of the original
                     base = torch.nn.functional.interpolate(x, size=y.shape[-2:], mode="bicubic", align_corners=False)
                     y = y.mul_(p["strength"]).add_(base, alpha=1 - p["strength"])
                 y = (y.clamp_(0, 1).mul_(255).round_().to(torch.uint8))[0].permute(1, 2, 0).contiguous().cpu().numpy()
                 if p["face"] > 0:
-                    y = restore_faces(np.frombuffer(buf, np.uint8).reshape(h, w, 3), y, s, p["face"])
+                    y = restore_faces(np.frombuffer(buf, np.uint8).reshape(h, w, 3), y, s, p["face"], p["face_model"])
                 outq.put(y.tobytes())
                 done += 1
                 progress(min(0.99, done / max(n, 1)))

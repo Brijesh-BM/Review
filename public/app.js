@@ -11,9 +11,10 @@ const PROFILE_SVG = {
   tape: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="8" cy="12" r="2"/><circle cx="16" cy="12" r="2"/><path d="M10 12h4"/></svg>',
   disc: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/></svg>',
   web: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="5" y="2" width="14" height="20" rx="2"/><path d="M12 18h.01"/></svg>',
+  down: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>',
   pen: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>',
 };
-const NUMERIC = ['deblock', 'denoise', 'colorFix', 'grain', 'saturation', 'contrast', 'brightness', 'gamma', 'sharpen', 'shimmer', 'aiStrength', 'faceRestore', 'stabilize', 'chromaShift', 'colorAmount'];
+const NUMERIC = ['deblock', 'denoise', 'colorFix', 'grain', 'saturation', 'contrast', 'brightness', 'gamma', 'sharpen', 'shimmer', 'aiStrength', 'faceRestore', 'stabilize', 'chromaShift', 'colorAmount', 'deband', 'audioOffset'];
 
 // ---------- helpers ----------
 async function api(path, opts = {}) {
@@ -115,9 +116,16 @@ function initLandingDemo() {
   const div = $('#demoDivider');
   if (!stage || !cv || stage.dataset.ready) return;
   stage.dataset.ready = '1';
-  const ctx = cv.getContext('2d');
   let pos = 0.5;
+  let touched = false; // until someone takes the slider, it sweeps slowly by itself
+  const place = () => { div.style.left = (pos * 100) + '%'; };
+  const film = window.ReviveMotion && window.ReviveMotion.film(cv, {
+    split: pos, max: 900,
+    tick: (t) => { if (!touched) { pos = 0.5 + Math.sin(t * 0.55) * 0.3; film.split(pos); place(); } },
+  });
+  const ctx = film ? null : $('#demoCanvas').getContext('2d');
   function draw() {
+    if (film) { film.split(pos); place(); stage.setAttribute('aria-valuenow', String(Math.round(pos * 100))); return; }
     const w = cv.width, h = cv.height;
     // Right ("after") — rich restored sunset street + crisp crimson saree + cobalt car
     const sky = ctx.createLinearGradient(0, 0, 0, h * 0.62);
@@ -164,10 +172,12 @@ function initLandingDemo() {
     draw();
   };
   let drag = false;
-  stage.addEventListener('pointerdown', (e) => { drag = true; stage.setPointerCapture(e.pointerId); setPos(e.clientX); });
+  stage.addEventListener('pointerdown', (e) => { touched = drag = true; stage.setPointerCapture(e.pointerId); setPos(e.clientX); });
   stage.addEventListener('pointermove', (e) => { if (drag) setPos(e.clientX); });
+  stage.addEventListener('focus', () => { touched = true; draw(); });
   stage.addEventListener('pointerup', () => (drag = false));
   stage.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') touched = true;
     if (e.key === 'ArrowLeft') { pos = Math.max(0, pos - 0.05); draw(); }
     if (e.key === 'ArrowRight') { pos = Math.min(1, pos + 0.05); draw(); }
   });
@@ -626,6 +636,7 @@ function openUpload(u) {
   S.settings = { ...S.presets.defaults, ...S.presets.profiles[rec].settings, profile: rec };
   if (S.sys.remote.workers) S.settings.engine = 'remote'; // best quality when an NVIDIA worker is online
   else if (!S.sys.ai.available) S.settings.engine = 'classic';
+  S.engineFallback = !S.sys.remote.workers; // not the user's choice: switch to the workers once they come online
   if (!S.sys.encoders[S.settings.codec]) S.settings.codec = Object.keys(S.sys.encoders).find((k) => S.sys.encoders[k]) || 'h264';
   // Never "upscale" to a resolution at or below the source.
   if (u.info.height >= 1080 && S.settings.target === '1080') S.settings.target = '2160';
@@ -772,15 +783,40 @@ function renderChoices() {
     b.disabled = (e === 'ai' && !S.sys.ai.available) || (e === 'remote' && !rm.workers);
     b.title = e === 'remote' && !rm.workers ? 'No GPU worker online: add one on the GPU workers page'
       : e === 'ai' && b.disabled ? 'AI engine not installed: run scripts\\install-ai-engine.ps1 and restart the server' : '';
-    b.onclick = () => { S.settings.engine = e; syncControls(); };
+    b.onclick = () => { S.settings.engine = e; S.engineFallback = false; syncControls(); };
   });
-  if (S.settings.engine === 'remote' && !rm.workers) S.settings.engine = S.sys.ai.available ? 'ai' : 'classic';
+  renderAudioTracks();
+  if (S.settings.engine === 'remote' && !rm.workers) { S.settings.engine = S.sys.ai.available ? 'ai' : 'classic'; S.engineFallback = true; }
+  else if (S.engineFallback && rm.workers && S.settings.engine !== 'remote') {
+    S.settings.engine = 'remote';
+    S.engineFallback = false;
+    toast('GPU worker online: this video will now render on the NVIDIA GPU worker.');
+  }
   bindSegs();
+}
+
+/** One button per soundtrack, shown only when the video has more than one. All lit = keep every track. */
+function renderAudioTracks() {
+  const tracks = (S.upload && S.upload.info.audio) || [];
+  $('#audioTracksField').hidden = tracks.length < 2;
+  let names = null;
+  try { names = new Intl.DisplayNames(['en'], { type: 'language' }); } catch { /* older browser: codes */ }
+  const lang = (c) => { if (!c || c === 'und') return ''; try { const n = names && names.of(c); return n && n !== c ? n : c.toUpperCase(); } catch { return c.toUpperCase(); } };
+  const ch = (n) => ({ 1: 'mono', 2: 'stereo', 6: '5.1', 8: '7.1' }[n] || (n ? n + ' ch' : ''));
+  $('#audioTracks').innerHTML = tracks.map((t, i) => `<button type="button" data-t="${i}">${esc(lang(t.lang) || 'Track ' + (i + 1))}<small>${esc(ch(t.channels))}</small></button>`).join('');
+  $$('#audioTracks button').forEach((b) => (b.onclick = () => {
+    const all = tracks.map((_, i) => i);
+    const on = new Set((S.settings.audioTracks || []).length ? S.settings.audioTracks : all);
+    const i = Number(b.dataset.t);
+    if (on.has(i)) { if (on.size > 1) on.delete(i); } else on.add(i);
+    S.settings.audioTracks = on.size === all.length ? [] : [...on].sort((a, c) => a - c);
+    syncControls();
+  }));
 }
 
 function applyProfile(name) {
   if (name !== 'custom') {
-    const keep = ['target', 'engine', 'codec', 'quality', 'container', 'motion', 'remoteEngine', 'remoteModel', 'colorPins', 'audioClean'];
+    const keep = ['target', 'engine', 'codec', 'quality', 'container', 'motion', 'remoteEngine', 'remoteModel', 'colorPins', 'audioClean', 'humRemove', 'audioOffset', 'audioDrift', 'audioLoud', 'audioDeclip', 'audioTracks'];
     const kept = Object.fromEntries(keep.map((k) => [k, S.settings[k]]));
     S.settings = { ...S.presets.defaults, ...S.presets.profiles[name].settings, ...kept };
     if (!S.sys.ai.models.includes(S.settings.aiModel)) S.settings.aiModel = S.sys.ai.models[0] || S.settings.aiModel;
@@ -827,6 +863,12 @@ function syncControls() {
   const faceOk = s.engine === 'remote' && s.remoteEngine === 'spandrel' && S.sys.remote.faces;
   $$('#faceField button').forEach((b) => { b.disabled = !faceOk && b.dataset.v !== '0'; });
   if (!faceOk && s.faceRestore) s.faceRestore = 0;
+  // Face model: shown once face restoration is on; a model no online worker has cannot be picked.
+  const faceModels = S.sys.remote.faceModels || [];
+  $('#faceModelField').hidden = !(faceOk && s.faceRestore > 0);
+  $$('#faceModelField button').forEach((b) => { b.disabled = !faceModels.includes(b.dataset.v); });
+  if (s.faceModel && !faceModels.includes(s.faceModel)) s.faceModel = 'gfpgan';
+  $('#faceModelNote').textContent = faceOk && !faceModels.includes('restoreformer') ? '· RestoreFormer needs the updated worker files' : '';
   $('#faceNote').textContent = faceOk ? '' : s.engine !== 'remote' ? '· needs the NVIDIA GPU worker' : s.remoteEngine === 'seedvr2' ? '· SeedVR2 restores faces itself' : '· worker has no face model (update it)';
   // Forcing deinterlace on a video the scan measured as progressive only throws away half the lines.
   const progressive = S.upload.analysis.interlaced === false;
@@ -852,9 +894,10 @@ function syncControls() {
   }
   $$('#remoteModels button').forEach((b) => b.classList.toggle('active', b.dataset.rm === `${s.remoteEngine}:${s.remoteModel}`));
   $$('.seg[data-k]').forEach((seg) => $$('button', seg).forEach((b) => b.classList.toggle('active', String(s[seg.dataset.k]) === b.dataset.v)));
+  $$('#audioTracks button').forEach((b) => b.classList.toggle('active', !(s.audioTracks || []).length || s.audioTracks.includes(Number(b.dataset.t))));
   $$('input[type=range][data-k]').forEach((r) => { r.value = s[r.dataset.k]; });
   $$('input[type=checkbox][data-k]').forEach((c) => { c.checked = !!s[c.dataset.k]; });
-  const fmt = { saturation: (v) => Math.round(v * 100) + '%', contrast: (v) => Math.round(v * 100) + '%', gamma: (v) => v.toFixed(2), brightness: (v) => (v > 0 ? '+' : '') + Math.round(v * 100), sharpen: (v) => Math.round(v * 100) + '%', aiStrength: (v) => Math.round(v * 100) + '%', colorAmount: (v) => Math.round(v * 100) + '%', chromaShift: (v) => (v === 0 ? 'off' : (v > 0 ? '→ ' : '← ') + Math.abs(v) + ' px') };
+  const fmt = { saturation: (v) => Math.round(v * 100) + '%', contrast: (v) => Math.round(v * 100) + '%', gamma: (v) => v.toFixed(2), brightness: (v) => (v > 0 ? '+' : '') + Math.round(v * 100), sharpen: (v) => Math.round(v * 100) + '%', aiStrength: (v) => Math.round(v * 100) + '%', colorAmount: (v) => Math.round(v * 100) + '%', audioOffset: (v) => (v === 0 ? 'off' : (v > 0 ? '+' : '−') + Math.abs(v).toFixed(2) + ' s'), chromaShift: (v) => (v === 0 ? 'off' : (v > 0 ? '→ ' : '← ') + Math.abs(v) + ' px') };
   $$('output[data-o]').forEach((o) => (o.textContent = fmt[o.dataset.o](s[o.dataset.o])));
   applyLiveCssPreview();
   updateGeo();

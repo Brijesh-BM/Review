@@ -16,7 +16,19 @@
     if (!btn) return;
     const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
     localStorage.setItem(THEME_KEY, next);
-    applyTheme(next);
+    if (!document.startViewTransition || matchMedia('(prefers-reduced-motion: reduce)').matches) return applyTheme(next);
+    // the new theme opens out from the button
+    const b = btn.getBoundingClientRect();
+    const x = b.left + b.width / 2;
+    const y = b.top + b.height / 2;
+    const root = document.documentElement;
+    root.classList.add('theming');
+    const vt = document.startViewTransition(() => applyTheme(next));
+    vt.ready.then(() => root.animate(
+      { clipPath: [`circle(0 at ${x}px ${y}px)`, `circle(${Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y))}px at ${x}px ${y}px)`] },
+      { duration: 520, easing: 'cubic-bezier(.4,0,.2,1)', pseudoElement: '::view-transition-new(root)' },
+    )).catch(() => {});
+    vt.finished.finally(() => root.classList.remove('theming'));
   });
 
   // Shared dialog helper (replaces native browser prompt/confirm with accessible modals).
