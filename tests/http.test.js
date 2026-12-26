@@ -108,6 +108,21 @@ describe('HTTP end-to-end integration', { timeout: 120_000 }, () => {
     assert.equal(rd.status, 200);
   });
 
+  it('answers malformed URLs with 400 and keeps running', async () => {
+    // fetch() repairs URLs before sending them, so write the request by hand.
+    const raw = (target) => new Promise((resolve, reject) => {
+      const s = net.connect(port, '127.0.0.1', () => s.write(`GET ${target} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n`));
+      let out = '';
+      s.on('data', (d) => (out += d));
+      s.on('error', reject);
+      s.on('close', () => resolve(Number(out.split(' ')[1])));
+    });
+    for (const target of ['/%', '/%zz', '/%E0%A4%A', '//', 'http://[bad/']) {
+      assert.equal(await raw(target), 400, target);
+    }
+    assert.equal((await reqJson(base, '/healthz')).status, 200);
+  });
+
   it('creates admin, registers bob & alice via ALLOW_SIGNUP=1', async () => {
     const a = await reqJson(base, '/api/auth/setup', { method: 'POST', body: { username: 'admin1', password: 'password123' } });
     assert.equal(a.status, 200);

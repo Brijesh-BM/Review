@@ -83,7 +83,9 @@ async function sendFile(req, res, file, { download, cache } = {}) {
 }
 
 function safeJoin(root, rel) {
-  const p = path.normalize(path.join(root, decodeURIComponent(rel)));
+  let name;
+  try { name = decodeURIComponent(rel); } catch { return null; } // a stray % in the address
+  const p = path.normalize(path.join(root, name));
   return p.startsWith(root + path.sep) || p === root ? p : null;
 }
 
@@ -254,6 +256,7 @@ const SECURITY_HEADERS = {
 
 const server = http.createServer(async (req, res) => {
   for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.setHeader(k, v);
+  if (!URL.canParse(req.url, 'http://local')) return sendJson(res, 400, { error: 'Bad URL' });
   const url = new URL(req.url, 'http://local');
   const p = url.pathname;
   try {
