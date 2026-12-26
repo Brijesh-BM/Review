@@ -9,6 +9,7 @@ services:
     restart: unless-stopped
     environment:
       TRUST_PROXY: "1"          # Caddy terminates HTTPS and forwards to us
+      IMAGE_MAX_MB: ${IMAGE_MAX_MB:-200} # largest photo; set it in .env so Caddy gets the same limit
       # MAX_ACTIVE_JOBS: "4"
       # LOCAL_SLOTS: "2"
       # STRICT_PRIVACY: "1"
@@ -30,6 +31,7 @@ services:
       - "443:443/udp"
     environment:
       DOMAIN: ${DOMAIN:?Set DOMAIN in .env}
+      IMAGE_MAX_MB: ${IMAGE_MAX_MB:-200}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data

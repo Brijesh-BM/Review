@@ -57,7 +57,9 @@ No port forwarding, and your home IP address stays hidden.
    ```
 4. **Create the admin account.** Open `https://video.example.com` and enter the setup code shown in the Revive window.
 
-Cloudflare's free plan accepts uploads up to 100 MB per request. Revive uploads in 16 MB pieces, so movies of any size work.
+Cloudflare's free plan accepts uploads up to 100 MB per request:
+- **Movies** of any size work, because Revive uploads them in 16 MB pieces.
+- **Photos** are sent in one request, so Cloudflare refuses any photo over 100 MB before it reaches Revive, even though Revive itself accepts up to 200 MB. Set `$env:IMAGE_MAX_MB = '95'` before starting Revive, so that people see a clear message instead of a failed upload. The same limit applies to option A if you turn on Cloudflare's proxy (orange cloud) for the domain.
 
 ## C. Home network only
 
@@ -96,6 +98,7 @@ What you still need to do:
 | `LOCAL_SLOTS` | `2` | Segments rendering at once on the server itself |
 | `TRUST_PROXY` | off | Set to `1` behind Caddy, nginx or Cloudflare |
 | `REVIVE_DATA` | `./data` | Where everything is stored |
+| `IMAGE_MAX_MB` | `200` | Largest photo. With Docker, set it in `.env`: Caddy then uses the same limit. Use `95` behind Cloudflare (100 MB limit) |
 
 ## Testing status
 
