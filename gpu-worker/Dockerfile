@@ -19,7 +19,7 @@ RUN if [ "$WITH_SEEDVR2" = "1" ]; then \
       git clone --depth 1 https://github.com/numz/ComfyUI-SeedVR2_VideoUpscaler /opt/seedvr2 && \
       pip install --no-cache-dir -r /opt/seedvr2/requirements.txt ; fi
 
-COPY engines.py worker.py colorize.py dust.py ./
+COPY engines.py worker.py colorize.py dust.py realbasicvsr.py ./
 COPY docker-entrypoint.sh /usr/local/bin/
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh
 
