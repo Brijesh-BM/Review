@@ -231,7 +231,7 @@ def validate(p: dict) -> dict:
     pins = []
     if keys:
         if not colorize.pins_available():
-            raise ValueError('colour pins need SAM 2 on this worker (pip install "transformers>=4.56")')
+            raise ValueError('colour pins need SAM 2 on this worker (pip install "transformers==4.57.1")')
         raw = p.get("pins")
         if not isinstance(raw, list) or not 1 <= len(raw) <= 200:
             raise ValueError("bad pins")

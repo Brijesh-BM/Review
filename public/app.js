@@ -462,7 +462,7 @@ async function loadWorkers(list) {
     const c = i && i.engines.colorize, d = i && i.engines.dust;
     const stages = i ? [
       feat(c && c.available, `Colourise${c && c.available && c.temporal === 'flow' ? ' · motion-tracked' : ''}`, 'Colourisation is not available on this worker: update its files and run pip install -r requirements.txt'),
-      feat(c && c.pins, 'Colour pins', 'Colour pins need SAM 2: copy the new worker files and pip install "transformers>=4.56"'),
+      feat(c && c.pins, 'Colour pins', 'Colour pins need SAM 2: copy the new worker files and pip install "transformers==4.57.1"'),
       feat(d && d.available, 'Dust repair', 'Dust repair needs the new worker files (dust.py) and torchvision'),
     ].join('') : '';
     return `<div class="card worker" data-id="${w.id}">

@@ -198,7 +198,7 @@ def _mask_from_json(body: bytes) -> Response:
 
 def _mask_png(raw: bytes, prompt) -> Response:
     if not colorize.pins_available():
-        raise HTTPException(501, 'Colour pin mask preview needs SAM 2 (pip install "transformers>=4.56")')
+        raise HTTPException(501, 'Colour pin mask preview needs SAM 2 (pip install "transformers==4.57.1")')
     import numpy as np
     from PIL import Image
 

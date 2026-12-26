@@ -7,7 +7,8 @@ spandrel>=0.4
 # black-and-white colourisation (DDColor). colorize.py now uses pure-PyTorch sRGB<->Lab, no private import
 spandrel_extra_arches>=0.2
 # colour pins: SAM 2.1 (Apache-2.0) finds and follows each pinned object
-transformers>=4.56
+# (4.x: transformers 5 turns itself off with PyTorch older than 2.6, and this image has 2.5.1)
+transformers==4.57.1
 numpy>=1.26
 # face restoration (GFPGAN): face detection, alignment and blending
 facexlib>=0.3
