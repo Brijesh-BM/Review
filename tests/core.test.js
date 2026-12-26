@@ -1,6 +1,9 @@
 'use strict';
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
 const zlib = require('node:zlib');
 
 const G = require('../public/geometry');
@@ -101,6 +104,25 @@ describe('crc32 & image sizing', () => {
     const o = images.outSize(4000, 2000, { size: 'x4' });
     assert.equal(o.W, 8192);
     assert.equal(o.capped, true);
+  });
+});
+
+describe('site.js dialogs', () => {
+  it('escapes the title, message and button text', () => {
+    const made = [];
+    const el = () => ({ dataset: {}, showModal() {}, remove() {} });
+    const document = {
+      documentElement: el(), body: { appendChild: (d) => made.push(d) },
+      querySelectorAll: () => [], addEventListener() {}, createElement: el,
+    };
+    const window = {};
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'public', 'site.js'), 'utf8'), {
+      document, window, localStorage: { getItem: () => null }, fetch: () => Promise.reject(new Error('offline')),
+    });
+    const bad = '<img src=x onerror="alert(\'1\')">&';
+    window.ReviveUI.confirm(bad, { title: bad, okText: bad });
+    assert.doesNotMatch(made[0].innerHTML, /<img/);
+    assert.equal(made[0].innerHTML.split('&lt;img src=x onerror=&quot;alert(&#39;1&#39;)&quot;&gt;&amp;').length - 1, 3);
   });
 });
 

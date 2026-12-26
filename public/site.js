@@ -40,7 +40,7 @@
         d.innerHTML = `<form method="dialog" style="width:min(400px,84vw)">
           <h2 style="margin-top:0">${String(title).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))}</h2>
           <p class="muted small" style="white-space:pre-line;margin:10px 0 18px">${String(message).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))}</p>
-          <div class="row gap"><button class="btn ghost" value="cancel">Cancel</button><button class="btn ${danger ? 'danger' : 'primary'}" value="ok">${okText}</button></div>
+          <div class="row gap"><button class="btn ghost" value="cancel">Cancel</button><button class="btn ${danger ? 'danger' : 'primary'}" value="ok">${String(okText).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))}</button></div>
         </form>`;
         document.body.appendChild(d);
         d.onclose = () => { resolve(d.returnValue === 'ok'); d.remove(); };
