@@ -11,6 +11,10 @@ One worker process uses one GPU. For several GPUs, start one process per GPU:
 from __future__ import annotations
 
 import argparse
+import asyncio
+import base64
+import io
+import json
 import os
 import queue
 import re
@@ -18,6 +22,7 @@ import secrets
 import shutil
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import uvicorn
@@ -41,6 +46,7 @@ tasks_lock = threading.Lock()
 work: queue.Queue = queue.Queue()
 state = {"running": None, "started": time.time(), "done": 0}
 TID = re.compile(r"^[a-f0-9]{8,32}$")
+mask_pool = ThreadPoolExecutor(1, thread_name_prefix="mask")  # own thread: one preview at a time, shared pool stays free
 
 
 def auth(authorization: str = Header(default="")):
@@ -166,30 +172,49 @@ async def pin_mask(request: Request):
     Accepts multipart/form-data with field `image` (PNG/JPEG) and `prompt` (JSON: x, y, x2?, y2?, neg_points?),
     or raw JSON with `image_b64` + `prompt`. Returns PNG grayscale mask (255 = selected object).
     """
+    if "application/json" in request.headers.get("content-type", ""):
+        job = (_mask_from_json, await request.body())
+    else:
+        async with request.form() as form:
+            up = form.get("image")
+            if up is None or isinstance(up, str):
+                raise HTTPException(400, "missing image")
+            job = (_mask_png, await up.read(), str(form.get("prompt") or "{}"))
+    # SAM 2 takes a second or more (much longer on first use): run it off the event loop, so that uploads,
+    # progress checks and downloads of the running render keep being answered.
+    return await asyncio.get_running_loop().run_in_executor(mask_pool, *job)
+
+
+def _mask_from_json(body: bytes) -> Response:
+    try:
+        data = json.loads(body)
+        if not isinstance(data, dict) or not isinstance(data.get("image_b64", ""), str):
+            raise ValueError("expected an object with image_b64 and prompt")
+        raw = base64.b64decode(data.get("image_b64", ""), validate=True)
+    except (ValueError, RecursionError) as e:  # includes JSON, UTF-8 and base64 errors
+        raise HTTPException(400, f"bad request body: {e}")
+    return _mask_png(raw, data.get("prompt") or {})
+
+
+def _mask_png(raw: bytes, prompt) -> Response:
     if not colorize.pins_available():
         raise HTTPException(501, 'Colour pin mask preview needs SAM 2 (pip install "transformers>=4.56")')
-    import base64
-    import io
-    import json
     import numpy as np
+    from PIL import Image
 
-    ctype = request.headers.get("content-type", "")
-    if "application/json" in ctype:
-        body = await request.json()
-        raw = base64.b64decode(body.get("image_b64", ""))
-        prompt = body.get("prompt") or {}
-    else:
-        form = await request.form()
-        up = form.get("image")
-        if up is None:
-            raise HTTPException(400, "missing image")
-        raw = await up.read()
-        prompt = json.loads(str(form.get("prompt") or "{}"))
     if not raw or len(raw) > MAX_MASK_INPUT:
         raise HTTPException(413, "image empty or too large")
     try:
-        from PIL import Image
+        prompt = json.loads(prompt) if isinstance(prompt, str) else prompt
+        if not isinstance(prompt, dict):
+            raise ValueError("expected an object")
+    except (ValueError, RecursionError) as e:
+        raise HTTPException(400, f"bad prompt: {e}")
+    try:
         arr = np.array(Image.open(io.BytesIO(raw)).convert("RGB"))
+    except Exception as e:
+        raise HTTPException(400, f"cannot read the image: {e}")
+    try:
         mask = colorize.predict_single_mask(arr, prompt, engines.MODELS, engines.torch_device())
         out_img = Image.fromarray((mask * 255).clip(0, 255).astype(np.uint8), mode="L")
         buf = io.BytesIO()

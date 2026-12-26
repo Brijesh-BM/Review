@@ -387,7 +387,9 @@ def _face_tools(scale: int, model_id: str = FACE_MODEL_ID):
     dev = torch_device()
     if _face["model"] is None or _face["id"] != model_id:
         _face["model"] = None
-        desc = ModelLoader(device=dev).load_from_file(str(ensure_model_file(model_id)))
+        path = str(ensure_model_file(model_id))
+        with colorize.MODEL_LOCK:
+            desc = ModelLoader(device=dev).load_from_file(path)
         _face["id"], _face["arch"] = model_id, desc.architecture.name
         desc.eval()
         if FACE_HALF and dev.type == "cuda" and getattr(desc, "supports_half", False):
@@ -398,8 +400,9 @@ def _face_tools(scale: int, model_id: str = FACE_MODEL_ID):
         _face["model"] = desc.model
     if _face["helper"] is None or _face["scale"] != scale:
         # Faces are found on the original frame and pasted onto the AI-upscaled frame (x scale).
-        _face["helper"] = FaceRestoreHelper(scale, face_size=512, crop_ratio=(1, 1), det_model="retinaface_resnet50",
-                                            save_ext="png", use_parse=True, device=dev)
+        with colorize.MODEL_LOCK:
+            _face["helper"] = FaceRestoreHelper(scale, face_size=512, crop_ratio=(1, 1), det_model="retinaface_resnet50",
+                                                save_ext="png", use_parse=True, device=dev)
         _face["scale"] = scale
     return _face["model"], _face["helper"]
 
@@ -446,12 +449,16 @@ def load_spandrel(model_id: str):
     dev = torch_device()
     if model_id == RBVSR_ID:  # video-aware model: not a spandrel architecture
         import realbasicvsr
-        desc = realbasicvsr.VideoUpscaler(ensure_model_file(model_id), dev)
+        path = ensure_model_file(model_id)
+        with colorize.MODEL_LOCK:
+            desc = realbasicvsr.VideoUpscaler(path, dev)
         if dev.type == "cuda":
             desc.half()
         _model_cache.update(id=model_id, model=desc)
         return desc
-    desc = ModelLoader(device=dev).load_from_file(str(ensure_model_file(model_id)))
+    path = str(ensure_model_file(model_id))
+    with colorize.MODEL_LOCK:
+        desc = ModelLoader(device=dev).load_from_file(path)
     if not isinstance(desc, ImageModelDescriptor):
         raise ValueError(f"{model_id} is not an image super-resolution model")
     desc.eval()

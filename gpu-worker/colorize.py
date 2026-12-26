@@ -56,6 +56,10 @@ ALPHA = float(os.environ.get("COLOR_FLOW_ALPHA", "0.03"))  # share of a frame's 
 FLOW_SIZE = int(os.environ.get("COLOR_FLOW_SIZE", "256"))  # tracking grid (multiple of 8); colour is low-detail
 FLOW_ITERS = int(os.environ.get("COLOR_FLOW_ITERS", "12"))  # RAFT refinement steps
 
+# Libraries change process-wide torch settings while they build a model, so only one thread may load at a time
+# (a render and a colour-pin preview run in different threads).
+MODEL_LOCK = threading.RLock()
+
 # BT.709 (the restored frames are BT.709): luma weights and the chroma -> RGB offsets for full-range values.
 KR, KG, KB = 0.2126, 0.7152, 0.0722
 
@@ -102,7 +106,9 @@ def load(models_dir: Path, model_id: str, dev):
     _cache.update(id=None, model=None)
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
-    desc = ModelLoader(device=dev).load_from_file(str(model_file(models_dir, model_id)))
+    path = str(model_file(models_dir, model_id))
+    with MODEL_LOCK:
+        desc = ModelLoader(device=dev).load_from_file(path)
     if desc.architecture.id != "DDColor":
         raise ValueError(f"{model_id} is not a DDColor model")
     model = desc.model.eval()
@@ -258,7 +264,8 @@ def temporal_mode() -> str:
 def _raft(dev):
     if _flow["model"] is None:
         from torchvision.models.optical_flow import Raft_Large_Weights, raft_large
-        _flow["model"] = raft_large(weights=Raft_Large_Weights.DEFAULT, progress=False).to(dev).eval()
+        with MODEL_LOCK:
+            _flow["model"] = raft_large(weights=Raft_Large_Weights.DEFAULT, progress=False).to(dev).eval()
     return _flow["model"]
 
 
@@ -335,14 +342,6 @@ def predict_single_mask(arr: np.ndarray, prompt: dict, models_dir: Path, dev) ->
     if not (0 <= x <= 1 and 0 <= y <= 1):
         raise ValueError("x and y must be in [0, 1]")
     h, w = arr.shape[:2]
-    cache = str(models_dir / "sam2")
-    proc = _sam_img.get("proc")
-    model = _sam_img.get("model")
-    if model is None:
-        proc = Sam2Processor.from_pretrained(PIN_MODEL, cache_dir=cache)
-        model = Sam2Model.from_pretrained(PIN_MODEL, cache_dir=cache).to(dev).eval()
-        _sam_img["proc"], _sam_img["model"] = proc, model
-
     kwargs = {}
     if prompt.get("x2") is not None and prompt.get("y2") is not None:
         x2, y2 = float(prompt["x2"]), float(prompt["y2"])
@@ -363,23 +362,32 @@ def predict_single_mask(arr: np.ndarray, prompt: dict, models_dir: Path, dev) ->
         kwargs["input_points"] = [[pts]]
         kwargs["input_labels"] = [[labels]]
 
-    inputs = proc(images=arr, return_tensors="pt", **kwargs).to(dev)
-    with torch.inference_mode():
-        outputs = model(**inputs, multimask_output=False)
+    with _sam_img_lock:  # also used by photo renders, from another thread
+        with MODEL_LOCK:
+            if _sam_img["model"] is None:
+                cache = str(models_dir / "sam2")
+                _sam_img["proc"] = Sam2Processor.from_pretrained(PIN_MODEL, cache_dir=cache)
+                _sam_img["model"] = Sam2Model.from_pretrained(PIN_MODEL, cache_dir=cache).to(dev).eval()
+        proc, model = _sam_img["proc"], _sam_img["model"]
+        inputs = proc(images=arr, return_tensors="pt", **kwargs).to(dev)
+        with torch.inference_mode():
+            outputs = model(**inputs, multimask_output=False)
     masks = proc.post_process_masks(outputs.pred_masks.cpu(), inputs["original_sizes"])[0]
     m = masks[0, 0].float().numpy()
     return np.clip(m, 0.0, 1.0)
 
 
 _sam_img = {"model": None, "proc": None}
+_sam_img_lock = threading.Lock()
 
 
 def _sam2(models_dir: Path, dev):
     if _sam["model"] is None:
         from transformers import Sam2VideoModel, Sam2VideoProcessor
         cache = str(models_dir / "sam2")
-        _sam["proc"] = Sam2VideoProcessor.from_pretrained(PIN_MODEL, cache_dir=cache)
-        _sam["model"] = Sam2VideoModel.from_pretrained(PIN_MODEL, cache_dir=cache).to(dev).eval()
+        with MODEL_LOCK:
+            _sam["proc"] = Sam2VideoProcessor.from_pretrained(PIN_MODEL, cache_dir=cache)
+            _sam["model"] = Sam2VideoModel.from_pretrained(PIN_MODEL, cache_dir=cache).to(dev).eval()
     return _sam["model"], _sam["proc"]
 
 

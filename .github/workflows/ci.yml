@@ -33,6 +33,8 @@ jobs:
         run: |
           pip install --quiet fastapi uvicorn python-multipart Pillow numpy cryptography
           RUN_BENCH=0 python gpu-worker/smoke_test.py
+      - name: Run worker tests
+        run: python -m unittest discover -s tests -v
 
   docker-build:
     runs-on: ubuntu-latest
