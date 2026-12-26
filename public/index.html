@@ -4,16 +4,22 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Revive: restore old video in 4K</title>
+<meta name="description" content="Restore old film, VHS, DVDs and photos up to 4K, and add colour to black-and-white footage. Compare before and after on any frame.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Revive">
+<meta property="og:title" content="Revive: restore old video in 4K">
+<meta property="og:description" content="Restore old film, VHS, DVDs and photos up to 4K, and add colour to black-and-white footage. Compare before and after on any frame.">
+<!-- site-url -->
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%23111111'/><text x='16' y='22' font-size='16' font-family='Arial' font-weight='700' text-anchor='middle' fill='%23ffffff'>R</text></svg>">
 <link rel="stylesheet" href="/app.css">
 </head>
 <body>
 <header class="top">
   <a class="brand" href="/" aria-label="Revive home"><span class="mark">R</span><span>Revive</span></a>
-  <nav class="tabs" role="tablist">
-    <button class="tab active" data-view="studio" role="tab">Studio</button>
-    <button class="tab" data-view="queue" role="tab">Render queue <span class="count" id="queueCount"></span></button>
-    <button class="tab" data-view="workers" role="tab">GPU workers <span class="count ok" id="workerCount"></span></button>
+  <nav class="tabs" aria-label="Main">
+    <button class="tab active" data-view="studio">Studio</button>
+    <button class="tab" data-view="queue">Render queue <span class="count" id="queueCount"></span></button>
+    <button class="tab" data-view="workers">GPU workers <span class="count ok" id="workerCount"></span></button>
     <a class="tab" href="/images.html">Images</a>
   </nav>
   <div class="pill" id="enginePill">Checking engine…</div>
@@ -41,17 +47,18 @@
         <li><b>1</b> Upload or drop clips</li><li><b>2</b> Pin true colours</li><li><b>3</b> Compare frame-by-frame</li><li><b>4</b> Export 4K or wipe reel</li>
       </ul>
       <div class="landing-ctas">
-        <a class="btn primary" href="#authForm">Get started<span class="go" aria-hidden="true">→</span></a>
+        <a class="btn primary" href="#authForm"><span id="ctaText">Sign in</span><span class="go" aria-hidden="true">→</span></a>
         <a class="btn ghost" href="/faq.html">How it works</a>
       </div>
     </div>
     <div>
-      <div class="demo-stage" id="demoStage" role="slider" tabindex="0" aria-label="Interactive before and after restoration demo" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50">
+      <!-- data-clip="/media/demo" shows a real clip made by scripts/make-demo-clip.js; empty = the drawn scene. -->
+      <div class="demo-stage" id="demoStage" data-clip="" role="slider" tabindex="0" aria-label="Before and after restoration demo" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50">
         <canvas id="demoCanvas" width="800" height="500"></canvas>
         <div class="divider" id="demoDivider" style="left:50%"><span>⟷</span></div>
         <div class="tag l">Worn film</div><div class="tag r">Restored</div>
       </div>
-      <p class="muted small" style="margin:8px 0 0;text-align:center">Drag slider (or use ← / → arrow keys) to compare. This scene is an illustration, not a real render.</p>
+      <p class="muted small" style="margin:8px 0 0;text-align:center">Drag the slider (or use the ← / → keys) to compare. <span id="demoNote">This scene is an illustration, not a real render.</span> <button class="link" id="demoPlay" type="button" hidden>Pause</button></p>
     </div>
   </div>
 
@@ -186,12 +193,10 @@
             <div class="seg" data-k="colorStyle"><button data-v="natural">Natural</button><button data-v="vivid">Vivid</button></div></div>
           <div class="field slider" id="colorAmountField"><label>Colour amount <output data-o="colorAmount"></output> <i class="tip" title="How strong the added colour is. Lower gives the soft, slightly faded look of early colour film; brightness and detail stay the same at any setting.">?</i></label>
             <input type="range" data-k="colorAmount" min="0.5" max="1.3" step="0.05"></div>
-        <div class="field col" id="colorPinsField"><label>Colour pins <i class="tip" title="Tell the AI the true colour of something: a costume, a saree, a car. Render a preview, click Pin a colour, then click the object in the preview (or drag a box around it, best for clothes), pick its colour and optionally name it to reuse in other shots. Use Exclude mode to remove background pixels before applying.">?</i>
+        <div class="field col" id="colorPinsField"><label>Colour pins <i class="tip" title="Tell the AI the true colour of something: a costume, a saree, a car. Render a preview, click Pin a colour, then click the object in the preview (or drag a box around it, best for clothes), pick its colour and optionally name it to reuse in other shots. If too much lights up, use Exclude area under the preview before choosing the colour.">?</i>
             <span class="muted small" id="pinNote"></span></label>
             <div class="row gap wrap">
               <button class="btn ghost" id="pinBtn" type="button">Pin a colour</button>
-              <button class="btn ghost" id="pinExcludeBtn" type="button" hidden>Exclude area</button>
-              <button class="btn ghost" id="pinPreviewBtn" type="button" hidden>Preview with pins</button>
               <input type="color" id="pinColor" class="offscreen" value="#2a4d9b" tabindex="-1" aria-hidden="true">
             </div>
             <div class="pinmenu" id="pinMenu" hidden></div>
@@ -315,6 +320,15 @@
           <div class="tag l">Original</div><div class="tag r" id="tagAfter">Revive</div>
         </div>
       </div>
+      <div class="pinbar" id="pinBar" hidden>
+        <p class="small" id="pinHint" role="status"></p>
+        <div class="row gap wrap">
+          <button class="btn slim primary" id="pinPickBtn" type="button" hidden>Choose colour</button>
+          <button class="btn slim" id="pinExcludeBtn" type="button" hidden>Exclude area</button>
+          <button class="btn slim" id="pinPreviewBtn" type="button" hidden>Preview with pins</button>
+          <button class="btn slim ghost" id="pinCancelBtn" type="button" hidden>Cancel</button>
+        </div>
+      </div>
       <div class="row between wrap gap small muted" id="previewMeta" hidden>
         <span id="previewInfo"></span>
         <span class="row gap"><button class="link" id="flickerToggleBtn" hidden>Hold/click for Original</button><button class="link" id="zoomBtn">Zoom 100%</button><a class="link" id="openAfter" target="_blank" rel="noopener">Open full-size image</a></span>
@@ -345,7 +359,7 @@
 <section id="view-users" hidden>
   <div class="queue-head">
     <h1>Users</h1>
-    <p class="muted">Everyone signs in with their own account and only sees their own videos and renders. Admins see everything and manage the GPU workers.</p>
+    <p class="muted">Everyone signs in with their own account and only sees their own videos and renders. <span data-when="shared">Admins see everything and manage the GPU workers.</span><span data-when="strict" hidden>Admins manage users and GPU workers, but cannot open other people's files.</span></p>
   </div>
   <div class="layout2">
     <div id="users"></div>
@@ -399,7 +413,7 @@
   <span data-contact-wrap hidden>Contact: <a data-contact></a></span>
 </footer>
 
-<div class="toast" id="toast" hidden></div>
+<div class="toast" id="toast" role="status" hidden></div>
 <script src="/site.js"></script>
 <script src="/motion.js"></script>
 <script src="/geometry.js"></script>

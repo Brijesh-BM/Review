@@ -16,6 +16,7 @@ const notify = require('./lib/notify');
 const stats = require('./lib/stats');
 const probe = require('./lib/probe');
 const images = require('./lib/images');
+const site = require('./lib/site');
 const { httpError, run } = require('./lib/util');
 
 const PUBLIC = path.join(cfg.ROOT, 'public');
@@ -80,6 +81,13 @@ async function sendFile(req, res, file, { download, cache } = {}) {
   res.writeHead(code, headers);
   if (req.method === 'HEAD' || st.size === 0) return res.end();
   fs.createReadStream(file, { start, end }).pipe(res);
+}
+
+/** Small text answers made by the server: pages, robots.txt, sitemap.xml. */
+function sendText(req, res, code, type, text) {
+  const body = Buffer.from(text, 'utf8');
+  res.writeHead(code, { 'Content-Type': `${type}; charset=utf-8`, 'Content-Length': body.length, 'Cache-Control': 'no-cache' });
+  res.end(req.method === 'HEAD' ? undefined : body);
 }
 
 function safeJoin(root, rel) {
@@ -155,7 +163,10 @@ const routes = [
     const r = await auth.login(await readJsonBody(req), req);
     return { user: r.user, setCookie: r.cookie };
   }, 'public'],
-  ['GET', /^\/api\/site$/, async () => ({ contact: cfg.CONTACT_EMAIL || null, retentionDays: cfg.RETENTION_DAYS || 0, signupAllowed: cfg.ALLOW_SIGNUP }), 'public'],
+  ['GET', /^\/api\/site$/, async () => ({
+    contact: cfg.CONTACT_EMAIL || null, retentionDays: cfg.RETENTION_DAYS || 0, signupAllowed: cfg.ALLOW_SIGNUP,
+    strictPrivacy: cfg.STRICT_PRIVACY, imageMaxMB: cfg.IMAGE_MAX_MB,
+  }), 'public'],
   ['POST', /^\/api\/auth\/logout$/, async (req) => ({ ok: true, setCookie: auth.clearCookie(req) }), 'public'],
   ['POST', /^\/api\/auth\/password$/, async (req, m, url, user) => {
     // The session version bump signs out every other device; this one gets a fresh cookie.
@@ -364,14 +375,16 @@ const server = http.createServer(async (req, res) => {
       requireAccess('user', user);
       return sendFile(req, res, previewPath(p.slice('/previews/'.length), user), { cache: 'private, max-age=3600' });
     }
+    if (p === '/robots.txt') return sendText(req, res, 200, 'text/plain', site.robots(cfg.SITE_URL));
+    if (p === '/sitemap.xml' && cfg.SITE_URL) return sendText(req, res, 200, 'application/xml', site.sitemap(cfg.SITE_URL));
     let f = safeJoin(PUBLIC, p === '/' ? 'index.html' : p.slice(1));
     if (!f) return sendJson(res, 400, { error: 'Bad path' });
     if (!path.extname(f) && fs.existsSync(f + '.html')) f += '.html'; // /terms, /privacy, /faq
     if (!fs.existsSync(f) && /text\/html/.test(req.headers.accept || '')) { // a page that does not exist: friendly page, not JSON
-      res.writeHead(404, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
-      return fs.createReadStream(path.join(PUBLIC, '404.html')).pipe(res);
+      return sendText(req, res, 404, 'text/html', await site.page(path.join(PUBLIC, '404.html'), ''));
     }
-    return sendFile(req, res, f);
+    if (path.extname(f) === '.html' && fs.existsSync(f)) return sendText(req, res, 200, 'text/html', await site.page(f, cfg.SITE_URL));
+    return sendFile(req, res, f, { cache: p.startsWith('/media/') ? 'public, max-age=86400' : undefined }); // home page clips
   } catch (e) {
     if (!e.status) console.error(e);
     if (!res.headersSent) sendJson(res, e.status || 500, { error: e.message });
@@ -408,6 +421,7 @@ server.requestTimeout = 0; // big chunk uploads on slow links
     console.log(`\n  Revive running at http://${cfg.HOST === '0.0.0.0' ? 'localhost' : cfg.HOST}:${cfg.PORT}`);
     console.log(`  AI engine: ${ai.available ? 'Real-ESRGAN ready (' + ai.models.join(', ') + ')' : 'not installed - Classic engine only (run scripts\\install-ai-engine.ps1 or scripts/install-ai-engine.sh)'}`);
     console.log(`  Data folder: ${cfg.DATA}`);
+    if (process.env.SITE_URL && !cfg.SITE_URL) console.log(`  SITE_URL is not a web address and was ignored: ${process.env.SITE_URL}`);
     console.log(auth.needsSetup()
       ? `  First visit: create the admin account in the browser.\n  From another computer you will need this one-time setup code: ${auth.setupCode()}\n`
       : '');

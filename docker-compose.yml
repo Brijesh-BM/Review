@@ -3,17 +3,26 @@
 #   2. Put DOMAIN=video.example.com in a file named .env next to this one.
 #   3. docker compose up -d
 #   4. docker compose logs revive      -> shows the one-time setup code for the admin account
+# Settings go in .env, so an update of this file never loses them. docs/BETA_CHECKLIST.md lists the ones for a beta.
 services:
   revive:
     build: .
+    image: revive:${REVIVE_VERSION:-latest}  # name each version in .env, so the previous one stays available to go back to
     restart: unless-stopped
     environment:
       TRUST_PROXY: "1"          # Caddy terminates HTTPS and forwards to us
       IMAGE_MAX_MB: ${IMAGE_MAX_MB:-200} # largest photo; set it in .env so Caddy gets the same limit
-      # MAX_ACTIVE_JOBS: "4"
-      # LOCAL_SLOTS: "2"
-      # STRICT_PRIVACY: "1"
-      # RETENTION_DAYS: "30"
+      SITE_URL: https://${DOMAIN}   # sharing tags, robots.txt, sitemap
+      # From .env; empty = the default (see README.md, Configuration)
+      ALLOW_SIGNUP: ${ALLOW_SIGNUP:-}
+      STRICT_PRIVACY: ${STRICT_PRIVACY:-}
+      BLOCK_PRIVATE_WORKERS: ${BLOCK_PRIVATE_WORKERS:-}
+      RETENTION_DAYS: ${RETENTION_DAYS:-}
+      QUOTA_GB_PER_USER: ${QUOTA_GB_PER_USER:-}
+      MAX_UPLOAD_GB: ${MAX_UPLOAD_GB:-}
+      CONTACT_EMAIL: ${CONTACT_EMAIL:-}
+      MAX_ACTIVE_JOBS: ${MAX_ACTIVE_JOBS:-}
+      LOCAL_SLOTS: ${LOCAL_SLOTS:-}
     volumes:
       - revive-data:/data       # uploads, renders, accounts: keep this volume and its backups safe
     expose:

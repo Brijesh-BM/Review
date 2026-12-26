@@ -36,7 +36,7 @@ Whichever you choose, the heavy AI work can run on [GPU workers](../gpu-worker/R
 
 How the pieces fit together:
 - **HTTPS certificates:** Caddy fetches and renews them by itself.
-- **The data volume** (`revive-data`) holds the accounts, uploads and renders. Back it up. Docker puts the folder's name in front, for example `revive4k_revive-data`; `docker volume ls` shows it.
+- **The data volume** (`revive-data`) holds the accounts, uploads and renders. Back it up: [BETA_CHECKLIST.md](BETA_CHECKLIST.md) has tested commands for backup, restore, updates and going back. Docker puts the folder's name in front, for example `revive4k_revive-data`; `docker volume ls` shows it.
 - **Updating:** copy the new files over the old ones, then run `docker compose up -d --build`.
 
 ## B. Your own PC through a Cloudflare Tunnel
@@ -122,4 +122,5 @@ What you still need to do:
 ## Testing status
 
 - **Tested on Windows:** the server, accounts, setup code, proxy handling and security headers.
-- **Not yet built or run:** the Docker image and Caddy setup. Docker wasn't available on the development machine. Start with a short test clip after the first deployment.
+- **Tested with Docker on a Windows PC:** building the image, Caddy with its own `localhost` certificate, an update, going back, and a backup with restore.
+- **Not yet tested:** a real server with a public domain and a Let's Encrypt certificate. Start with a short test clip after the first deployment.

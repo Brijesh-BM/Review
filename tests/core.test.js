@@ -110,14 +110,15 @@ describe('crc32 & image sizing', () => {
 describe('site.js dialogs', () => {
   it('escapes the title, message and button text', () => {
     const made = [];
-    const el = () => ({ dataset: {}, showModal() {}, remove() {} });
+    const el = () => ({ dataset: {}, showModal() {}, remove() {}, setAttribute() {} });
     const document = {
-      documentElement: el(), body: { appendChild: (d) => made.push(d) },
-      querySelectorAll: () => [], addEventListener() {}, createElement: el,
+      documentElement: el(), body: { appendChild: (d) => { if (d.className === 'card dlg') made.push(d); } },
+      querySelector: () => null, querySelectorAll: () => [], addEventListener() {}, createElement: el,
     };
     const window = {};
     vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'public', 'site.js'), 'utf8'), {
       document, window, localStorage: { getItem: () => null }, fetch: () => Promise.reject(new Error('offline')),
+      MutationObserver: class { observe() {} }, addEventListener() {},
     });
     const bad = '<img src=x onerror="alert(\'1\')">&';
     window.ReviveUI.confirm(bad, { title: bad, okText: bad });

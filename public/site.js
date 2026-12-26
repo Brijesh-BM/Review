@@ -31,6 +31,73 @@
     vt.finished.finally(() => root.classList.remove('theming'));
   });
 
+  // The highlighted choice of a switch or card is also announced to screen readers.
+  const CHOICES = '.seg button, .profile, .target, .engine';
+  const press = () => document.querySelectorAll(CHOICES).forEach((b) => {
+    const on = String(b.classList.contains('active'));
+    if (b.getAttribute('aria-pressed') !== on) b.setAttribute('aria-pressed', on);
+  });
+  let pressing = 0;
+  new MutationObserver(() => { cancelAnimationFrame(pressing); pressing = requestAnimationFrame(press); })
+    .observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['class'] });
+  press();
+  // Sliders and switches take the name written next to them.
+  document.querySelectorAll('.field').forEach((f) => {
+    const input = f.querySelector('input[type=range], .switch input');
+    if (input) input.setAttribute('aria-label', f.querySelector('label').firstChild.textContent.trim());
+  });
+
+  // Help icons: the browser shows their text on hover only, so open it on tap and keyboard focus too.
+  const tipBox = Object.assign(document.createElement('div'), { className: 'tipbox', id: 'tipBox', hidden: true });
+  tipBox.setAttribute('role', 'tooltip');
+  let tipFor = null;
+  const hideTip = () => { tipBox.hidden = true; tipFor = null; };
+  const showTip = (t) => {
+    tipFor = t;
+    tipBox.textContent = t.title;
+    tipBox.hidden = false;
+    const r = t.getBoundingClientRect();
+    const b = tipBox.getBoundingClientRect();
+    tipBox.style.left = Math.max(8, Math.min(r.left - 20, innerWidth - b.width - 8)) + 'px';
+    tipBox.style.top = (r.bottom + b.height + 16 < innerHeight ? r.bottom + 8 : Math.max(8, r.top - b.height - 8)) + 'px';
+  };
+  document.body.appendChild(tipBox);
+  document.querySelectorAll('.tip').forEach((t) => {
+    t.tabIndex = 0;
+    t.setAttribute('role', 'button');
+    t.setAttribute('aria-label', 'Help');
+    t.setAttribute('aria-describedby', 'tipBox');
+    t.addEventListener('focus', () => { if (t.matches(':focus-visible')) showTip(t); });
+    t.addEventListener('blur', hideTip);
+    t.addEventListener('click', (e) => { e.preventDefault(); if (tipFor === t) hideTip(); else showTip(t); });
+    t.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); t.click(); } });
+  });
+  document.addEventListener('pointerdown', (e) => { if (tipFor && !e.target.closest('.tip, .tipbox')) hideTip(); });
+  addEventListener('scroll', () => { if (tipFor) hideTip(); }, { passive: true });
+
+  // The account menu: Escape closes it, and its button says whether it is open.
+  const menuBtn = document.querySelector('#userBtn');
+  const menu = document.querySelector('#userDrop');
+  if (menuBtn && menu) {
+    const told = () => menuBtn.setAttribute('aria-expanded', String(!menu.hidden));
+    new MutationObserver(told).observe(menu, { attributes: true, attributeFilter: ['hidden'] });
+    told();
+  }
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      if (tipFor) hideTip();
+      if (menu && !menu.hidden) { menu.hidden = true; menuBtn.focus(); }
+    }
+    // In a dialog, Enter in a text box would press the first button, which is Cancel. Press the main one instead
+    // (except for permanent deletion, which needs a real click).
+    if (e.key === 'Enter' && !e.isComposing && e.target.matches?.('dialog form[method=dialog] input')) {
+      const ok = e.target.form.querySelector('button[value=ok]');
+      if (!ok) return;
+      e.preventDefault();
+      if (!ok.classList.contains('danger')) ok.click();
+    }
+  });
+
   // Shared dialog helper (replaces native browser prompt/confirm with accessible modals).
   window.ReviveUI = {
     confirm(message, { title = 'Confirm', okText = 'Confirm', danger = false } = {}) {
@@ -73,10 +140,65 @@
         d.showModal();
       });
     },
+    /**
+     * Placing colour pins from the keyboard: arrows move a cross over the picture (Shift = small steps), Enter pins
+     * there, B starts a box that Enter closes, Escape leaves. on: { active(), draw(a, b), done(a, b), cancel() }.
+     */
+    pinKeys(c, on) {
+      const cross = Object.assign(document.createElement('div'), { className: 'pincross', hidden: true });
+      c.appendChild(cross);
+      let at = { x: 0.5, y: 0.5 };
+      let from = null;
+      const show = () => {
+        cross.hidden = !(on.active() && c.matches(':focus-visible'));
+        cross.style.left = at.x * 100 + '%';
+        cross.style.top = at.y * 100 + '%';
+      };
+      const DIR = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+      c.addEventListener('keydown', (e) => {
+        if (!on.active() || e.ctrlKey || e.metaKey || e.altKey) return;
+        const dir = DIR[e.key];
+        if (dir) {
+          const step = e.shiftKey ? 0.005 : 0.025;
+          at = { x: Math.min(1, Math.max(0, at.x + dir[0] * step)), y: Math.min(1, Math.max(0, at.y + dir[1] * step)) };
+          if (from) on.draw(from, at);
+        } else if (e.key === 'Enter' || e.key === ' ') {
+          const a = from || at;
+          from = null;
+          on.done(a, at);
+        } else if (e.key.toLowerCase() === 'b') {
+          from = at;
+        } else if (e.key === 'Escape') {
+          from = null;
+          on.cancel();
+        } else return;
+        e.preventDefault();
+        e.stopImmediatePropagation(); // the arrows do not also move the divider
+        show();
+      });
+      c.addEventListener('focus', show);
+      c.addEventListener('blur', show);
+      return {
+        start() { at = { x: 0.5, y: 0.5 }; from = null; c.scrollIntoView({ block: 'center' }); c.focus({ preventScroll: true }); show(); },
+        stop() { from = null; show(); },
+        /** Where the cross is on screen, to open a menu there. */
+        screen(p) { const r = c.getBoundingClientRect(); return [r.left + p.x * r.width, r.top + p.y * r.height]; },
+      };
+    },
+    site: {}, // what /api/site says about this server
   };
 
   document.querySelectorAll('[data-year]').forEach((el) => (el.textContent = new Date().getFullYear()));
-  fetch('/api/site').then((r) => (r.ok ? r.json() : {})).catch(() => ({})).then(({ contact }) => {
+  fetch('/api/site').then((r) => (r.ok ? r.json() : {})).catch(() => ({})).then((site) => {
+    const { contact, retentionDays } = site;
+    window.ReviveUI.site = site;
+    // Sentences that are only true with some settings: <… data-when="strict">. Without an answer the page's default stays.
+    if ('strictPrivacy' in site) {
+      const now = { strict: site.strictPrivacy, shared: !site.strictPrivacy, expires: !!retentionDays, keeps: !retentionDays };
+      document.querySelectorAll('[data-when]').forEach((el) => (el.hidden = !now[el.dataset.when]));
+      document.querySelectorAll('[data-days]').forEach((el) => (el.textContent = retentionDays === 1 ? '1 day' : `${retentionDays} days`));
+      document.querySelectorAll('[data-photo-mb]').forEach((el) => (el.textContent = site.imageMaxMB));
+    }
     document.querySelectorAll('[data-contact]').forEach((a) => {
       if (contact) { a.textContent = contact; a.href = 'mailto:' + contact; }
     });

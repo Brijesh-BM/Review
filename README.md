@@ -193,6 +193,7 @@ To go faster:
 | `ALLOW_SIGNUP` | off | `1` enables self-registration (`POST /api/auth/register`) |
 | `STRICT_PRIVACY` | off | `1` prevents admins from browsing other users' private videos, photos, and previews |
 | `BLOCK_PRIVATE_WORKERS` | off | `1` blocks loopback/RFC1918/metadata addresses when adding GPU workers |
+| `SITE_URL` | (empty) | Public address, e.g. `https://video.example.com`. Fills in the sharing tags, `robots.txt` and `sitemap.xml`. Empty = search engines are asked not to list the site. With Docker it comes from `DOMAIN` |
 | `CONTACT_EMAIL` | (empty) | Contact address shown in the footer, FAQ, Terms and Privacy pages; hidden when empty |
 
 ## Project layout
@@ -210,10 +211,12 @@ lib/uploads.js       resumable chunked uploads, per-user ownership
 lib/presets.js       restoration profiles, targets, codecs
 lib/remote.js        GPU worker registry, load balancing, failover, transfers
 lib/images.js        Revive Images: photo uploads, picture types, sizes, rendering queue, ZIP downloads
+lib/site.js          robots.txt, sitemap.xml and sharing tags (SITE_URL)
 lib/icc.js           colour profiles of uploaded pictures (P3, Adobe RGB, ProPhoto, grey) to sRGB
 gpu-worker/          Python worker for NVIDIA GPUs (SeedVR2, Real-ESRGAN, any spandrel model)
 public/              the website (no build step); geometry.js is shared with the server
-scripts/             AI engine installers (Real-ESRGAN, RIFE)
+scripts/             AI engine installers (Real-ESRGAN, RIFE); make-demo-clip.js for the home page clip
+docs/BETA_CHECKLIST.md  launching a small invite-only beta: settings, backups, updates, going back
 docs/HOSTING.md      putting it online: Docker + Caddy, Cloudflare Tunnel, home network
 Dockerfile, docker-compose.yml, Caddyfile   server image with automatic HTTPS
 ```
