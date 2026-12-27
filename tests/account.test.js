@@ -10,10 +10,10 @@ const path = require('node:path');
 // Deleting an account removes everything of that person, also what is being made at that moment, and nothing of others.
 const ROOT = path.resolve(__dirname, '..');
 const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'revive-account-'));
-const settings = { engine: 'classic', target: '2160', codec: 'h264', container: 'mp4' };
+const settings = { engine: 'classic', target: '1080', codec: 'h264', container: 'mp4' };
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
-describe('deleting an account', { timeout: 120_000 }, () => {
+describe('deleting an account', { timeout: 400_000 }, () => {
   let base, proc, clip;
   let log = '';
   const api = async (p, cookie, { method = 'GET', body, raw } = {}) => {
@@ -24,7 +24,7 @@ describe('deleting an account', { timeout: 120_000 }, () => {
     return { status: r.status, data: await r.json(), cookie: r.headers.getSetCookie().map((c) => c.split(';')[0]).join('; ') };
   };
   const until = async (what, fn) => {
-    for (let i = 0; i < 200; i++) {
+    for (let i = 0; i < 900; i++) { // CI runs this next to all other tests
       const v = await fn();
       if (v) return v;
       await wait(100);
@@ -40,7 +40,7 @@ describe('deleting an account', { timeout: 120_000 }, () => {
     return { id: r.data.user.id, cookie: r.cookie, upload: id };
   };
   const preview = (p, time = 1) => api('/api/preview', p.cookie, { method: 'POST', body: { uploadId: p.upload, time, settings } });
-  const render = (p) => api('/api/jobs', p.cookie, { method: 'POST', body: { uploadId: p.upload, settings } });
+  const render = (p) => api('/api/jobs', p.cookie, { method: 'POST', body: { uploadId: p.upload, settings: { ...settings, target: '2160' } } }); // slow on purpose
   /** Files and folders in the data folder that belong to this person, by name or by content. */
   const traces = (p, ids) => fs.readdirSync(DATA, { recursive: true }).map(String).filter((f) => {
     if ([p.id, p.upload, ...ids].some((x) => f.includes(x))) return true;
@@ -49,7 +49,7 @@ describe('deleting an account', { timeout: 120_000 }, () => {
 
   before(async () => {
     const f = path.join(DATA, 'clip.mp4');
-    const r = spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=640x480:rate=24:duration=20', '-pix_fmt', 'yuv420p', '-preset', 'ultrafast', f], { encoding: 'utf8' });
+    const r = spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=320x240:rate=24:duration=20', '-pix_fmt', 'yuv420p', '-preset', 'ultrafast', f], { encoding: 'utf8' });
     assert.equal(r.status, 0, r.stderr);
     clip = fs.readFileSync(f);
     const port = await new Promise((ok) => { const s = http.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => ok(p)); }); });
@@ -71,7 +71,10 @@ describe('deleting an account', { timeout: 120_000 }, () => {
     assert.equal((await preview(admin)).status, 200);
     assert.equal((await preview(alice)).status, 200);
     const ids = [(await render(alice)).data.id, (await render(alice)).data.id];
-    await until('render under way', async () => (await api(`/api/jobs/${ids[0]}`, alice.cookie)).data.framesDone > 0);
+    await until('render under way', () => { // a part of the first job is being written
+      const dir = path.join(DATA, 'work', ids[0]);
+      return fs.existsSync(dir) && fs.readdirSync(dir, { recursive: true }).length > 0;
+    });
     const late = preview(alice, 5); // being made while the account goes
     await until('second preview under way', () => fs.readdirSync(path.join(DATA, 'previews', alice.id)).length > 1);
 
@@ -102,7 +105,7 @@ describe('deleting an account', { timeout: 120_000 }, () => {
 
   it('removes a playback copy that is being made', async () => {
     const bob = await person('bob');
-    const { id } = (await api('/api/jobs', bob.cookie, { method: 'POST', body: { uploadId: bob.upload, settings: { ...settings, target: '1080' }, range: { start: 0, duration: 8 } } })).data;
+    const { id } = (await api('/api/jobs', bob.cookie, { method: 'POST', body: { uploadId: bob.upload, settings: settings, range: { start: 0, duration: 8 } } })).data;
     await until('playback copy under way', async () => {
       const j = (await api(`/api/jobs/${id}`, bob.cookie)).data;
       assert.notEqual(j.status, 'error', j.error);
