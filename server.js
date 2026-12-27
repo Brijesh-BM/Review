@@ -17,7 +17,7 @@ const stats = require('./lib/stats');
 const probe = require('./lib/probe');
 const images = require('./lib/images');
 const site = require('./lib/site');
-const { httpError, run } = require('./lib/util');
+const { httpError, run, userMessage } = require('./lib/util');
 
 const PUBLIC = path.join(cfg.ROOT, 'public');
 const MIME = {
@@ -123,7 +123,7 @@ async function systemInfo() {
     free = s.bavail * s.bsize;
   } catch { /* older node */ }
   return {
-    ai: engine.aiStatus(), rife: engine.rifeStatus(), remote: remote.capabilities(), encoders: enc, freeBytes: free, dataDir: cfg.DATA,
+    ai: engine.aiStatus(), rife: engine.rifeStatus(), remote: remote.capabilities(), encoders: enc, freeBytes: free,
     segmentSeconds: cfg.SEGMENT_SECONDS, aiSegmentSeconds: cfg.AI_SEGMENT_SECONDS, remoteSegmentSeconds: cfg.REMOTE_SEGMENT_SECONDS,
   };
 }
@@ -387,7 +387,7 @@ const server = http.createServer(async (req, res) => {
     return sendFile(req, res, f, { cache: p.startsWith('/media/') ? 'public, max-age=86400' : undefined }); // home page clips
   } catch (e) {
     if (!e.status) console.error(e);
-    if (!res.headersSent) sendJson(res, e.status || 500, { error: e.message });
+    if (!res.headersSent) sendJson(res, e.status || 500, { error: userMessage(e) });
     else res.destroy();
   }
 });
