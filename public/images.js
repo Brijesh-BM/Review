@@ -220,23 +220,26 @@ function statusText(r) {
 }
 
 function renderGallery() {
+  const f = document.activeElement?.closest?.('#imgList .imgitem'); // the list is redrawn while rendering: keep the focus
+  const focused = f && [f.dataset.id, document.activeElement.className];
   $('#imgList').innerHTML = S.list.map((r) => `
     <div class="imgitem${r.id === S.cur ? ' active' : ''}" data-id="${r.id}">
-      <input type="checkbox" class="sel" ${S.sel.has(r.id) ? 'checked' : ''} title="Select for batch render / ZIP">
+      <input type="checkbox" class="sel" ${S.sel.has(r.id) ? 'checked' : ''} title="Select for batch render / ZIP" aria-label="Select ${esc(r.name)}">
       <img class="th${r.info.hasAlpha ? ' checker' : ''}" src="${file(r, 'thumb', r.v)}" alt="" loading="lazy">
-      <div class="t"><b title="${esc(r.name)}">${esc(r.name)}</b><span>${r.info.width} × ${r.info.height} · ${statusText(r)}</span>
-        ${busy(r) ? `<div class="bar mini"><i style="width:${Math.round(r.progress * 100)}%"></i></div>` : ''}</div>
-      ${busy(r) ? '<button class="x" data-stop title="Stop">■</button>' : '<button class="x" data-del title="Delete">✕</button>'}
+      <button class="t" type="button"><b title="${esc(r.name)}">${esc(r.name)}</b><span>${r.info.width} × ${r.info.height} · ${statusText(r)}</span>
+        ${busy(r) ? `<span class="bar mini"><i style="width:${Math.round(r.progress * 100)}%"></i></span>` : ''}</button>
+      ${busy(r) ? `<button class="x" data-stop title="Stop" aria-label="Stop ${esc(r.name)}">■</button>` : `<button class="x" data-del title="Delete" aria-label="Delete ${esc(r.name)}">✕</button>`}
     </div>`).join('');
   $$('#imgList .imgitem').forEach((el) => {
     const id = el.dataset.id;
-    el.onclick = (e) => { if (!e.target.closest('input,button')) openImage(id); };
+    el.onclick = (e) => { if (!e.target.closest('input,.x')) openImage(id); };
     $('.sel', el).onchange = (e) => { if (e.target.checked) S.sel.add(id); else S.sel.delete(id); updateSel(); };
     const del = $('[data-del]', el);
     if (del) del.onclick = () => removeImages([id]);
     const stop = $('[data-stop]', el);
     if (stop) stop.onclick = () => api(`/api/images/${id}/cancel`, { method: 'POST' }).then(refreshList).catch((x) => toast(x.message, true));
   });
+  if (focused) $$('#imgList .imgitem').find((el) => el.dataset.id === focused[0])?.querySelector('.' + focused[1])?.focus({ preventScroll: true });
   updateSel();
 }
 
@@ -339,6 +342,13 @@ function renderPins() {
   const btn = $('#pinBtn');
   btn.textContent = S.pinMode ? 'Cancel' : '📍 Pin a colour';
   $('#compare').classList.toggle('pinning', S.pinMode);
+  $('#pinBar').hidden = !S.pinMode;
+  $('#pinPickBtn').hidden = !S.pinDraft;
+  const touch = matchMedia('(hover: none)').matches;
+  const hint = S.pinDraft ? `Not the right place? ${touch ? 'Tap' : 'Click'} again. Then choose the colour.`
+    : touch ? 'Tap the object, or drag a box around it (best for clothes).'
+      : 'Click the object, or drag a box around it (best for clothes). By keyboard: arrows move the cross, Enter pins, B starts a box.';
+  if ($('#pinHint').textContent !== hint) $('#pinHint').textContent = hint;
   $('#pinNote').textContent = pins.length ? `· ${pins.length} pinned` : '';
   $('#pinList').innerHTML = pins.map((p, i) => `
     <div class="pinrow">
@@ -361,6 +371,8 @@ function renderPins() {
   $('#pinLayer').innerHTML = pins.map((p) => (p.x2 != null
     ? `<div class="pinbox" style="left:${p.x * 100}%;top:${p.y * 100}%;width:${(p.x2 - p.x) * 100}%;height:${(p.y2 - p.y) * 100}%;border-color:${esc(p.color)}"></div>`
     : `<div class="pindot" style="left:${p.x * 100}%;top:${p.y * 100}%;background:${esc(p.color)}"></div>`)).join('');
+  const d = S.pinDraft;
+  if (d) drawPinDraft(d, d.x2 != null ? { x: d.x2, y: d.y2 } : d);
 }
 
 function drawPinDraft(a, b) {
@@ -383,6 +395,8 @@ function showPinMenu(x, y) {
     '<button data-new="1"><i class="new">+</i>New colour…</button>';
   Object.assign(menu.style, { left: Math.min(x, innerWidth - 240) + 'px', top: Math.max(8, Math.min(y, innerHeight - 40 * (names.size + 1))) + 'px' });
   menu.hidden = false;
+  $('button', menu).focus({ preventScroll: true });
+  menu.onkeydown = (e) => { if (e.key === 'Escape') { menu.hidden = true; $('#compare').focus({ preventScroll: true }); } };
   $$('button', menu).forEach((b) => (b.onclick = () => {
     menu.hidden = true;
     if (b.dataset.new) return promptNewPin();
@@ -568,10 +582,31 @@ function bindCompare() {
   const c = $('#compare');
   let drag = false;
   let pinStart = null;
+  const setPos = (pct) => {
+    const k = Math.min(100, Math.max(0, pct));
+    c.style.setProperty('--pos', k + '%');
+    c.setAttribute('aria-valuenow', String(Math.round(k)));
+  };
   const move = (e) => {
     const r = c.getBoundingClientRect();
-    c.style.setProperty('--pos', (Math.min(Math.max(0, e.clientX - r.left), r.width) / r.width) * 100 + '%');
+    setPos(((e.clientX - r.left) / r.width) * 100);
   };
+  const finishPin = (a, b, x, y) => {
+    const box = Math.abs(b.x - a.x) > 0.01 && Math.abs(b.y - a.y) > 0.01;
+    S.pinDraft = box ? { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), x2: Math.max(a.x, b.x), y2: Math.max(a.y, b.y) } : { x: b.x, y: b.y };
+    renderPins();
+    showPinMenu(x, y);
+  };
+  const keys = ReviveUI.pinKeys(c, {
+    active: () => S.pinMode,
+    draw: drawPinDraft,
+    done: (a, b) => finishPin(a, b, ...keys.screen(b)),
+    cancel: () => { setPinMode(false); $('#pinBtn').focus(); },
+  });
+  c.addEventListener('keydown', (e) => {
+    const d = { ArrowLeft: -5, ArrowRight: 5 }[e.key];
+    if (d && !c.classList.contains('single')) { e.preventDefault(); setPos(Number(c.getAttribute('aria-valuenow')) + d); }
+  });
   const frac = (e) => {
     const r = c.getBoundingClientRect();
     return { x: Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), y: Math.min(1, Math.max(0, (e.clientY - r.top) / r.height)) };
@@ -591,23 +626,20 @@ function bindCompare() {
     drag = false;
     if (!(S.pinMode && pinStart)) return;
     const a = pinStart;
-    const b = frac(e);
     pinStart = null;
-    const box = Math.abs(b.x - a.x) > 0.01 && Math.abs(b.y - a.y) > 0.01;
-    S.pinDraft = box ? { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), x2: Math.max(a.x, b.x), y2: Math.max(a.y, b.y) } : { x: a.x, y: a.y };
-    showPinMenu(e.clientX, e.clientY);
+    finishPin(a, frac(e), e.clientX, e.clientY);
   });
+  c.addEventListener('pointercancel', () => { drag = false; pinStart = null; }); // the browser took the touch to scroll
   document.addEventListener('pointerdown', (e) => { if (!e.target.closest('#pinMenu')) $('#pinMenu').hidden = true; });
-  $('#pinBtn').onclick = () => {
-    S.pinMode = !S.pinMode;
+  const setPinMode = (on) => {
+    S.pinMode = on;
     S.pinDraft = null;
-    if (S.pinMode) {
-      S.view = 'source';
-      renderViewer();
-      toast('Click the object on the picture, or drag a box around it (best for clothes).');
-    }
-    renderPins();
+    if (on) { S.view = 'source'; renderViewer(); } else renderPins();
+    if (on) keys.start(); else keys.stop(); // the picture is far above the button: bring it into view
   };
+  $('#pinBtn').onclick = () => setPinMode(!S.pinMode);
+  $('#pinCancelBtn').onclick = () => setPinMode(false);
+  $('#pinPickBtn').onclick = (e) => { const r = e.target.getBoundingClientRect(); showPinMenu(r.left, r.bottom); };
 }
 
 boot().catch((e) => { document.body.insertAdjacentHTML('beforeend', `<p class="card" style="margin:40px">Could not start: ${esc(e.message)}</p>`); });

@@ -109,7 +109,43 @@ function connectEvents() {
   } catch { /* fallback to polling */ }
 }
 
-/** Animated before/after canvas on the public landing page so visitors immediately see what Revive + Colour Pins do. */
+/**
+ * The home page comparison with a real clip (made by scripts/make-demo-clip.js): one small silent video holding the
+ * original on top and the restored picture below, so both sides are always the same frame. It loads and plays only
+ * while it can be seen, and waits for a click with "reduce motion" or a data saver on.
+ */
+function demoClip(stage, cv, base) {
+  const ctx = cv.getContext('2d');
+  const v = Object.assign(document.createElement('video'), { muted: true, loop: true, playsInline: true, preload: 'none', src: base + '.mp4', className: 'offscreen' });
+  v.setAttribute('aria-hidden', 'true');
+  stage.appendChild(v);
+  const btn = $('#demoPlay');
+  let src = new Image(); // the first frame, until the video plays
+  let pos = 0.5;
+  let raf = 0;
+  const draw = () => {
+    const w = src.videoWidth || src.naturalWidth;
+    const h = (src.videoHeight || src.naturalHeight) / 2;
+    if (!w) return;
+    ctx.drawImage(src, 0, h, w, h, 0, 0, cv.width, cv.height);
+    if (pos > 0) ctx.drawImage(src, 0, 0, w * pos, h, 0, 0, cv.width * pos, cv.height);
+  };
+  const loop = () => { draw(); raf = requestAnimationFrame(loop); };
+  let wanted = !matchMedia('(prefers-reduced-motion: reduce)').matches && !navigator.connection?.saveData;
+  let seen = false;
+  const update = () => { if (wanted && seen) v.play().catch(() => {}); else v.pause(); btn.textContent = wanted ? 'Pause' : 'Play'; };
+  v.onplaying = () => { src = v; cancelAnimationFrame(raf); loop(); };
+  v.onpause = () => cancelAnimationFrame(raf);
+  src.onload = draw;
+  src.src = base + '.jpg';
+  btn.hidden = false;
+  btn.onclick = () => { wanted = !wanted; update(); };
+  new IntersectionObserver((es) => { seen = es[es.length - 1].isIntersecting; update(); }).observe(stage);
+  $('#demoNote').hidden = true;
+  return { split(x) { pos = x; draw(); } };
+}
+
+/** Before/after picture on the public landing page: a real clip when there is one, otherwise a drawn scene. */
 function initLandingDemo() {
   const stage = $('#demoStage');
   const cv = $('#demoCanvas');
@@ -119,7 +155,7 @@ function initLandingDemo() {
   let pos = 0.5;
   let touched = false; // until someone takes the slider, it sweeps slowly by itself
   const place = () => { div.style.left = (pos * 100) + '%'; };
-  const film = window.ReviveMotion && window.ReviveMotion.film(cv, {
+  const film = stage.dataset.clip ? demoClip(stage, cv, stage.dataset.clip) : window.ReviveMotion && window.ReviveMotion.film(cv, {
     split: pos, max: 900,
     tick: (t) => { if (!touched) { pos = 0.5 + Math.sin(t * 0.55) * 0.3; film.split(pos); place(); } },
   });
@@ -176,8 +212,9 @@ function initLandingDemo() {
   stage.addEventListener('pointermove', (e) => { if (drag) setPos(e.clientX); });
   stage.addEventListener('focus', () => { touched = true; draw(); });
   stage.addEventListener('pointerup', () => (drag = false));
+  stage.addEventListener('pointercancel', () => (drag = false));
   stage.addEventListener('keydown', (e) => {
-    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') touched = true;
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { touched = true; e.preventDefault(); }
     if (e.key === 'ArrowLeft') { pos = Math.max(0, pos - 0.05); draw(); }
     if (e.key === 'ArrowRight') { pos = Math.min(1, pos + 0.05); draw(); }
   });
@@ -187,7 +224,7 @@ function initLandingDemo() {
 function showAuth(st) {
   S.user = null;
   if (S.evtSrc) { S.evtSrc.close(); S.evtSrc = null; }
-  S.signupAllowed = !!st.signupAllowed;
+  S.signupAllowed = st.signupAllowed ?? S.signupAllowed ?? false; // unchanged when only signing out
   $('#app').hidden = true;
   $('.tabs').hidden = true;
   $('#enginePill').hidden = true;
@@ -206,7 +243,9 @@ function updateAuthForm(st = {}) {
   $('#authHint').textContent = setup
     ? 'First start: this account manages Revive, its users and GPU workers. Existing videos and renders will belong to it.'
     : reg ? 'Pick a username and password to start restoring your videos and photos.'
-      : st.expired ? 'Your session ended. Please sign in again.' : 'Sign in to restore your videos.';
+      : st.expired ? 'Your session ended. Please sign in again.'
+        : S.signupAllowed ? 'Sign in to restore your videos and photos.' : 'Accounts are by invitation. Sign in with the username and password you were given.';
+  $('#ctaText').textContent = setup || S.signupAllowed ? 'Get started' : 'Sign in';
   $('#authConfirmWrap').hidden = !(setup || reg);
   $('#authCodeWrap').hidden = !(setup && st.codeRequired);
   $('#authForm').code.required = !!(setup && st.codeRequired);
@@ -361,7 +400,7 @@ async function loadUsers() {
     const name = $('h3', el).firstChild.textContent;
     try {
       if (b.dataset.uact === 'delete') {
-        if (!(await ReviveUI.confirm(`Remove ${name}? They are signed out at once. Their videos and renders stay (admins can still see them unless STRICT_PRIVACY=1).`, { title: 'Remove user', okText: 'Remove', danger: true }))) return;
+        if (!(await ReviveUI.confirm(`Remove ${name}? They are signed out at once. Their videos, photos and renders stay on the server${ReviveUI.site.strictPrivacy ? ', but nobody can open or delete them in Revive (strict privacy is on). To erase the files too, ask them to use Delete account instead' : ' and admins can still see them'}.`, { title: 'Remove user', okText: 'Remove', danger: true }))) return;
         await api(`/api/users/${el.dataset.id}`, { method: 'DELETE' });
         toast(`${name} removed.`);
       } else {
@@ -423,7 +462,7 @@ async function loadWorkers(list) {
     const c = i && i.engines.colorize, d = i && i.engines.dust;
     const stages = i ? [
       feat(c && c.available, `Colourise${c && c.available && c.temporal === 'flow' ? ' · motion-tracked' : ''}`, 'Colourisation is not available on this worker: update its files and run pip install -r requirements.txt'),
-      feat(c && c.pins, 'Colour pins', 'Colour pins need SAM 2: copy the new worker files and pip install "transformers>=4.56"'),
+      feat(c && c.pins, 'Colour pins', 'Colour pins need SAM 2: copy the new worker files and pip install "transformers==4.57.1"'),
       feat(d && d.available, 'Dust repair', 'Dust repair needs the new worker files (dust.py) and torchvision'),
     ].join('') : '';
     return `<div class="card worker" data-id="${w.id}">
@@ -588,6 +627,8 @@ async function startUpload(file) {
     while (!done.complete && !done.error) {
       await new Promise((r) => setTimeout(r, 1200));
       done = await api(`/api/uploads/${status.id}`);
+      // The server was restarted during the analysis: ask for it again.
+      if (!done.complete && !done.error && !done.analyzing) done = await api(`/api/uploads/${status.id}/complete`, { method: 'POST' });
     }
     if (done.error) throw new Error(done.error);
     card.hidden = true;
@@ -606,15 +647,14 @@ async function refreshRecent() {
   const ready = list.filter((u) => u.complete);
   $('#recentWrap').hidden = !ready.length;
   $('#recent').innerHTML = ready.map((u) => `
-    <div class="vid" data-id="${u.id}" role="button" tabindex="0">
+    <div class="vid" data-id="${u.id}">
       <div class="ic">🎬</div>
-      <div class="t"><b title="${esc(u.name)}">${esc(u.name)}</b>${u.ownerName && u.owner !== S.user.id ? `<span class="owner">${esc(u.ownerName)}</span>` : ""}
-      <span>${u.info.width}×${u.info.height} · ${fmtClock(u.info.duration)} · ${fmtBytes(u.size)}</span></div>
-      <button class="x" data-del="${u.id}" title="Delete this video from the server">✕</button>
+      <button class="t" type="button"><b title="${esc(u.name)}">${esc(u.name)}</b>${u.ownerName && u.owner !== S.user.id ? `<span class="owner">${esc(u.ownerName)}</span>` : ""}
+      <span>${u.info.width}×${u.info.height} · ${fmtClock(u.info.duration)} · ${fmtBytes(u.size)}</span></button>
+      <button class="x" data-del="${u.id}" title="Delete this video from the server" aria-label="Delete ${esc(u.name)}">✕</button>
     </div>`).join('');
   $$('#recent .vid').forEach((el) => {
     const open = async () => openUpload(await api(`/api/uploads/${el.dataset.id}`));
-    el.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } };
     el.onclick = async (e) => {
       if (e.target.dataset.del) {
         e.stopPropagation();
@@ -631,6 +671,8 @@ async function refreshRecent() {
 function openUpload(u) {
   S.upload = u;
   S.preview = null;
+  S.pinMode = false;
+  S.pinDraft = null;
   history.replaceState(null, '', `#v=${u.id}`);
   const rec = u.analysis.recommended || 'dvd';
   S.settings = { ...S.presets.defaults, ...S.presets.profiles[rec].settings, profile: rec };
@@ -1010,6 +1052,25 @@ function bindCompare() {
     const r = c.getBoundingClientRect();
     return { x: Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), y: Math.min(1, Math.max(0, (e.clientY - r.top) / r.height)) };
   };
+  const finishPin = (a, b, x, y) => {
+    if (S.pinExclude && S.pinDraft) {
+      S.pinDraft.neg = [...(S.pinDraft.neg || []), [b.x, b.y]];
+      requestMaskPreview(S.pinDraft);
+      renderPins();
+      return;
+    }
+    const box = Math.abs(b.x - a.x) > 0.01 && Math.abs(b.y - a.y) > 0.01;
+    S.pinDraft = box ? { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), x2: Math.max(a.x, b.x), y2: Math.max(a.y, b.y) } : { x: b.x, y: b.y };
+    requestMaskPreview(S.pinDraft);
+    renderPins();
+    showPinMenu(x, y);
+  };
+  const keys = ReviveUI.pinKeys(c, {
+    active: () => S.pinMode,
+    draw: drawPinDraft,
+    done: (a, b) => finishPin(a, b, ...keys.screen(b)),
+    cancel: () => { setPinMode(false); $('#pinBtn').focus(); },
+  });
   c.addEventListener('keydown', (e) => {
     const cur = parseFloat(c.getAttribute('aria-valuenow') || '50');
     if (e.key === 'ArrowLeft') setPosPct(cur - 5);
@@ -1017,14 +1078,7 @@ function bindCompare() {
   });
   c.addEventListener('pointerdown', (e) => {
     c.setPointerCapture(e.pointerId);
-    if (S.pinMode && S.pinExclude && S.pinDraft) {
-      const pt = frac(e);
-      S.pinDraft.neg = [...(S.pinDraft.neg || []), [pt.x, pt.y]];
-      requestMaskPreview(S.pinDraft);
-      toast('Exclusion point added. Click Pin a colour again or pick its colour when ready.');
-      return;
-    }
-    if (S.pinMode) { pinStart = frac(e); drawPinDraft(pinStart, pinStart); return; }
+    if (S.pinMode) { pinStart = frac(e); if (!S.pinExclude) drawPinDraft(pinStart, pinStart); return; }
     if (S.compareMode !== 'wipe') return;
     drag = true;
     move(e);
@@ -1035,28 +1089,30 @@ function bindCompare() {
   });
   c.addEventListener('pointerup', (e) => {
     drag = false;
-    if (!(S.pinMode && !S.pinExclude && pinStart)) return;
+    if (!(S.pinMode && pinStart)) return;
     const a = pinStart;
-    const b = frac(e);
     pinStart = null;
-    const box = Math.abs(b.x - a.x) > 0.01 && Math.abs(b.y - a.y) > 0.01;
-    S.pinDraft = box ? { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), x2: Math.max(a.x, b.x), y2: Math.max(a.y, b.y) } : { x: a.x, y: a.y };
-    requestMaskPreview(S.pinDraft);
-    showPinMenu(e.clientX, e.clientY);
+    finishPin(a, frac(e), e.clientX, e.clientY);
   });
+  c.addEventListener('pointercancel', () => { drag = false; pinStart = null; }); // the browser took the touch to scroll
   document.addEventListener('pointerdown', (e) => { if (!e.target.closest('#pinMenu')) $('#pinMenu').hidden = true; });
-  $('#pinBtn').onclick = () => {
-    S.pinMode = !S.pinMode;
+  const setPinMode = (on) => {
+    S.pinMode = on;
     S.pinExclude = false;
     S.pinDraft = null;
     $('#pinMaskImg').hidden = true;
-    if (S.pinMode) toast('Click the object in the preview, or drag a box around it (best for clothes).');
+    // Side by side shows the picture twice: pin on the single, full-width one.
+    if (on && S.compareMode === 'sbs') $('#compareModeSeg [data-cm=wipe]').click();
     renderPins();
+    if (on) keys.start(); else keys.stop(); // the picture can be far below the button: bring it into view
   };
+  $('#pinBtn').onclick = () => setPinMode(!S.pinMode);
+  $('#pinCancelBtn').onclick = () => { setPinMode(false); $('#pinBtn').focus({ preventScroll: true }); };
+  $('#pinPickBtn').onclick = (e) => { const r = e.target.getBoundingClientRect(); showPinMenu(r.left, r.bottom); };
   $('#pinExcludeBtn').onclick = () => {
     S.pinExclude = !S.pinExclude;
-    toast(S.pinExclude ? 'Click areas to exclude from the mask.' : 'Back to normal pin selection.');
     renderPins();
+    c.focus({ preventScroll: true });
   };
   $('#pinPreviewBtn').onclick = () => S.preview && renderPreview(S.preview.time);
 }
@@ -1070,6 +1126,7 @@ async function requestMaskPreview(draft) {
     });
     if (!r.ok) return;
     const blob = await r.blob();
+    if (S.pinDraft !== draft) return; // already pinned or cancelled
     const img = $('#pinMaskImg');
     if (img.dataset.url) URL.revokeObjectURL(img.dataset.url);
     img.dataset.url = URL.createObjectURL(blob);
@@ -1106,6 +1163,8 @@ function showPinMenu(x, y) {
     '<button data-new="1"><i class="new">+</i>New colour…</button>';
   Object.assign(menu.style, { left: Math.min(x, innerWidth - 240) + 'px', top: Math.max(8, Math.min(y, innerHeight - 40 * (names.size + 1))) + 'px' });
   menu.hidden = false;
+  $('button', menu).focus({ preventScroll: true });
+  menu.onkeydown = (e) => { if (e.key === 'Escape') { menu.hidden = true; $('#compare').focus({ preventScroll: true }); } };
   $$('button', menu).forEach((b) => (b.onclick = () => {
     menu.hidden = true;
     if (b.dataset.new) return promptNewPin();
@@ -1126,7 +1185,8 @@ async function addPin(color, name = '') {
     $('#pinMaskImg').hidden = true;
     renderPins();
     renderFilmstripMarkers();
-    toast(`Pinned for shot ${fmtClock(shot.from)} – ${fmtClock(shot.to)}. Add more pins, or click "Preview with pins".`);
+    toast(`Pinned for shot ${fmtClock(shot.from)} – ${fmtClock(shot.to)}. Add more pins, or choose "Preview with pins".`);
+    $('#pinPreviewBtn').focus();
   } catch (e) {
     toast(e.message, true);
   }
@@ -1138,18 +1198,29 @@ function renderPins() {
   const btn = $('#pinBtn');
   btn.textContent = S.pinMode ? 'Cancel' : 'Pin a colour';
   btn.disabled = !S.preview;
-  $('#pinExcludeBtn').hidden = !(S.pinMode && S.pinDraft && S.sys?.remote?.maskPreview);
+  const canExclude = !!(S.pinMode && S.pinDraft && S.sys?.remote?.maskPreview);
+  $('#pinBar').hidden = !S.preview || !(S.pinMode || pins.length);
+  $('#pinPickBtn').hidden = !(S.pinMode && S.pinDraft);
+  $('#pinCancelBtn').hidden = !S.pinMode;
+  const touch = matchMedia('(hover: none)').matches;
+  const hint = !S.pinMode ? `${pins.length} colour pin${pins.length > 1 ? 's' : ''} set.`
+    : S.pinExclude ? `${touch ? 'Tap' : 'Click'} the parts that should not get this colour, then choose the colour.`
+      : S.pinDraft ? `Not the right area? ${touch ? 'Tap' : 'Click'} again${canExclude ? ', or exclude parts of it' : ''}. Then choose the colour.`
+        : touch ? 'Tap the object, or drag a box around it (best for clothes).'
+          : 'Click the object, or drag a box around it (best for clothes). By keyboard: arrows move the cross, Enter pins, B starts a box.';
+  if ($('#pinHint').textContent !== hint) $('#pinHint').textContent = hint;
+  $('#pinExcludeBtn').hidden = !canExclude;
   $('#pinExcludeBtn').textContent = S.pinExclude ? 'Done excluding' : 'Exclude area';
-  $('#pinPreviewBtn').hidden = !(S.preview && pins.length);
+  $('#pinPreviewBtn').hidden = S.pinMode || !(S.preview && pins.length);
   $('#compare').classList.toggle('pinning', !!S.pinMode);
   const noWorker = !S.sys.remote.colorPins;
   $('#pinNote').textContent = noWorker && pins.length ? '· no online worker supports pins (needs SAM 2: update it)' : !S.preview ? '· render a preview first' : '';
   $('#pinNote').style.color = noWorker && pins.length ? 'var(--bad)' : '';
   $('#pinList').innerHTML = pins.map((p, i) => `
     <div class="pinrow">
-      <input type="color" value="${esc(p.color)}" data-pin="${i}" title="Change this colour">
+      <input type="color" value="${esc(p.color)}" data-pin="${i}" title="Change this colour" aria-label="Colour of pin ${i + 1}">
       <span>${p.name ? `<b>${esc(p.name)}</b> · ` : ''}${p.x2 != null ? 'box' : 'point'} at ${fmtClock(p.t)} <span class="muted">· shot ${fmtClock(p.from)} – ${fmtClock(p.to)}</span></span>
-      <button class="link" data-show="${i}">Show</button><button class="link" data-del="${i}" title="Remove">✕</button>
+      <button class="link" data-show="${i}">Show</button><button class="link" data-del="${i}" title="Remove" aria-label="Remove pin ${i + 1}">✕</button>
     </div>`).join('');
   $$('#pinList input[data-pin]').forEach((el) => (el.onchange = () => {
     const p = pins[Number(el.dataset.pin)];
@@ -1167,6 +1238,8 @@ function renderPins() {
   $('#pinLayer').innerHTML = pins.filter((p) => t != null && t >= p.from - 1e-6 && t < p.to).map((p) => (p.x2 != null
     ? `<div class="pinbox" style="left:${p.x * 100}%;top:${p.y * 100}%;width:${(p.x2 - p.x) * 100}%;height:${(p.y2 - p.y) * 100}%;border-color:${esc(p.color)}"></div>`
     : `<div class="pindot" style="left:${p.x * 100}%;top:${p.y * 100}%;background:${esc(p.color)}"></div>`)).join('');
+  const d = S.pinDraft;
+  if (d) drawPinDraft(d, d.x2 != null ? { x: d.x2, y: d.y2 } : d);
 }
 
 // ---------- jobs ----------
@@ -1253,7 +1326,7 @@ function alertsDialog() {
     <div class="row gap" style="margin-top:14px">
       <button type="button" class="btn ghost" id="testNotify">Send test</button>
       <button class="btn ghost" value="cancel" formnovalidate>Close</button>
-      <button type="button" class="btn primary" id="saveNotify">Save</button>
+      <button type="button" class="btn primary" id="saveNotify" value="ok">Save</button>
     </div>
   </form>`;
   document.body.appendChild(d);
@@ -1421,7 +1494,7 @@ function openPlayer(el, j, compare) {
   const after = `/api/jobs/${j.id}/media/after.mp4`;
   const ratio = `${j.proxy.W} / ${j.proxy.H}`;
   box.innerHTML = compare ? `
-    <div class="vcompare" style="--pos:50%; --ar:${j.proxy.W / j.proxy.H}; aspect-ratio:${ratio}">
+    <div class="vcompare" role="slider" tabindex="0" aria-label="Before and after comparison divider" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" style="--pos:50%; --ar:${j.proxy.W / j.proxy.H}; aspect-ratio:${ratio}">
       <video class="vb" src="/api/jobs/${j.id}/media/before.mp4" muted playsinline preload="auto"></video>
       <video class="va" src="${after}" playsinline preload="auto"></video>
       <div class="divider"><span>⟷</span></div>
@@ -1429,7 +1502,7 @@ function openPlayer(el, j, compare) {
     </div>
     <div class="vcontrols">
       <button class="btn" data-p="play">▶ Play</button>
-      <input type="range" data-p="seek" min="0" max="1000" value="0">
+      <input type="range" data-p="seek" aria-label="Position in the video" min="0" max="1000" value="0">
       <span class="muted small" data-p="time">0:00</span>
       <button class="btn ghost" data-p="close">Close</button>
     </div>
@@ -1476,13 +1549,23 @@ function openPlayer(el, j, compare) {
   };
   seek.oninput = () => { if (a.duration) { a.currentTime = (seek.value / 1000) * a.duration; b.currentTime = a.currentTime; } };
   let drag = false;
+  const setPos = (pct) => {
+    const k = Math.min(100, Math.max(0, pct));
+    stage.style.setProperty('--pos', k + '%');
+    stage.setAttribute('aria-valuenow', String(Math.round(k)));
+  };
   const move = (e) => {
     const r = stage.getBoundingClientRect();
-    stage.style.setProperty('--pos', (Math.min(Math.max(0, e.clientX - r.left), r.width) / r.width) * 100 + '%');
+    setPos(((e.clientX - r.left) / r.width) * 100);
   };
+  stage.addEventListener('keydown', (e) => {
+    const d = { ArrowLeft: -5, ArrowRight: 5 }[e.key];
+    if (d) { e.preventDefault(); setPos(Number(stage.getAttribute('aria-valuenow')) + d); }
+  });
   stage.addEventListener('pointerdown', (e) => { drag = true; stage.setPointerCapture(e.pointerId); move(e); });
   stage.addEventListener('pointermove', (e) => drag && move(e));
   stage.addEventListener('pointerup', () => (drag = false));
+  stage.addEventListener('pointercancel', () => (drag = false));
 }
 
 function bindJob(el, j) {

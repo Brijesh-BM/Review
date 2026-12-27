@@ -16,7 +16,8 @@ const notify = require('./lib/notify');
 const stats = require('./lib/stats');
 const probe = require('./lib/probe');
 const images = require('./lib/images');
-const { httpError, run } = require('./lib/util');
+const site = require('./lib/site');
+const { httpError, run, userMessage } = require('./lib/util');
 
 const PUBLIC = path.join(cfg.ROOT, 'public');
 const MIME = {
@@ -82,9 +83,36 @@ async function sendFile(req, res, file, { download, cache } = {}) {
   fs.createReadStream(file, { start, end }).pipe(res);
 }
 
+/** Small text answers made by the server: pages, robots.txt, sitemap.xml. */
+function sendText(req, res, code, type, text) {
+  const body = Buffer.from(text, 'utf8');
+  res.writeHead(code, { 'Content-Type': `${type}; charset=utf-8`, 'Content-Length': body.length, 'Cache-Control': 'no-cache' });
+  res.end(req.method === 'HEAD' ? undefined : body);
+}
+
 function safeJoin(root, rel) {
-  const p = path.normalize(path.join(root, decodeURIComponent(rel)));
+  let name;
+  try { name = decodeURIComponent(rel); } catch { return null; } // a stray % in the address
+  const p = path.normalize(path.join(root, name));
   return p.startsWith(root + path.sep) || p === root ? p : null;
+}
+
+/** A preview file (/previews/<ownerId>/<previewId>/<file>) the user may see. The owner is read from the resolved path, not from the address. */
+function previewPath(rel, user) {
+  const f = safeJoin(cfg.PREVIEWS, rel);
+  if (!f) throw httpError(400, 'Bad path');
+  const parts = path.relative(cfg.PREVIEWS, f).split(path.sep).filter(Boolean);
+  if (parts.length < 3 || !auth.canAccessOwner(user, parts[0])) throw httpError(404, 'Not found');
+  return f;
+}
+
+/** A picture's bytes. Whatever goes wrong is a plain 404: the system's own message contains the server's folders. */
+async function readPicture(file) {
+  try {
+    return await fsp.readFile(file);
+  } catch {
+    throw httpError(404, 'Picture not found');
+  }
 }
 
 async function systemInfo() {
@@ -95,7 +123,7 @@ async function systemInfo() {
     free = s.bavail * s.bsize;
   } catch { /* older node */ }
   return {
-    ai: engine.aiStatus(), rife: engine.rifeStatus(), remote: remote.capabilities(), encoders: enc, freeBytes: free, dataDir: cfg.DATA,
+    ai: engine.aiStatus(), rife: engine.rifeStatus(), remote: remote.capabilities(), encoders: enc, freeBytes: free,
     segmentSeconds: cfg.SEGMENT_SECONDS, aiSegmentSeconds: cfg.AI_SEGMENT_SECONDS, remoteSegmentSeconds: cfg.REMOTE_SEGMENT_SECONDS,
   };
 }
@@ -135,7 +163,10 @@ const routes = [
     const r = await auth.login(await readJsonBody(req), req);
     return { user: r.user, setCookie: r.cookie };
   }, 'public'],
-  ['GET', /^\/api\/site$/, async () => ({ contact: cfg.CONTACT_EMAIL || null, retentionDays: cfg.RETENTION_DAYS || 0, signupAllowed: cfg.ALLOW_SIGNUP }), 'public'],
+  ['GET', /^\/api\/site$/, async () => ({
+    contact: cfg.CONTACT_EMAIL || null, retentionDays: cfg.RETENTION_DAYS || 0, signupAllowed: cfg.ALLOW_SIGNUP,
+    strictPrivacy: cfg.STRICT_PRIVACY, imageMaxMB: cfg.IMAGE_MAX_MB,
+  }), 'public'],
   ['POST', /^\/api\/auth\/logout$/, async (req) => ({ ok: true, setCookie: auth.clearCookie(req) }), 'public'],
   ['POST', /^\/api\/auth\/password$/, async (req, m, url, user) => {
     // The session version bump signs out every other device; this one gets a fresh cookie.
@@ -146,6 +177,7 @@ const routes = [
     const b = await readJsonBody(req);
     await auth.deleteSelf(user, b.password);
     await jobs.removeAllForUser(user.id);
+    await engine.removePreviews(user.id);
     await uploads.removeAllForUser(user.id);
     await images.removeAllForUser(user.id);
     return { ok: true, setCookie: auth.clearCookie(req) };
@@ -254,6 +286,7 @@ const SECURITY_HEADERS = {
 
 const server = http.createServer(async (req, res) => {
   for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.setHeader(k, v);
+  if (!URL.canParse(req.url, 'http://local')) return sendJson(res, 400, { error: 'Bad URL' });
   const url = new URL(req.url, 'http://local');
   const p = url.pathname;
   try {
@@ -283,14 +316,9 @@ const server = http.createServer(async (req, res) => {
       const b = await readJsonBody(req);
       let imgBuf;
       if (b.imageId) {
-        const fp = images.filePath(b.imageId, user, 'src');
-        imgBuf = await fsp.readFile(fp.path);
+        imgBuf = await readPicture(images.filePath(String(b.imageId), user, 'src').path);
       } else if (b.previewUrl && typeof b.previewUrl === 'string' && b.previewUrl.startsWith('/previews/')) {
-        const parts = b.previewUrl.slice('/previews/'.length).split('/');
-        if (parts.length < 3 || !auth.canAccessOwner(user, parts[0])) throw httpError(404, 'Preview not found');
-        const pf = safeJoin(cfg.PREVIEWS, b.previewUrl.slice('/previews/'.length));
-        if (!pf) throw httpError(400, 'Bad path');
-        imgBuf = await fsp.readFile(pf);
+        imgBuf = await readPicture(previewPath(b.previewUrl.slice('/previews/'.length), user));
       } else {
         throw httpError(400, 'Provide imageId or previewUrl');
       }
@@ -346,25 +374,21 @@ const server = http.createServer(async (req, res) => {
     if (p.startsWith('/api/')) return sendJson(res, 404, { error: 'Unknown endpoint' });
     if (p.startsWith('/previews/')) {
       requireAccess('user', user);
-      const rel = p.slice('/previews/'.length);
-      const parts = rel.split('/').filter(Boolean);
-      // Owner-scoped path: /previews/<ownerId>/<previewId>/<file>
-      if (parts.length < 3) return sendJson(res, 404, { error: 'Not found' });
-      if (!auth.canAccessOwner(user, parts[0])) return sendJson(res, 404, { error: 'Not found' });
-      const f = safeJoin(cfg.PREVIEWS, rel);
-      return f ? sendFile(req, res, f, { cache: 'private, max-age=3600' }) : sendJson(res, 400, { error: 'Bad path' });
+      return sendFile(req, res, previewPath(p.slice('/previews/'.length), user), { cache: 'private, max-age=3600' });
     }
+    if (p === '/robots.txt') return sendText(req, res, 200, 'text/plain', site.robots(cfg.SITE_URL));
+    if (p === '/sitemap.xml' && cfg.SITE_URL) return sendText(req, res, 200, 'application/xml', site.sitemap(cfg.SITE_URL));
     let f = safeJoin(PUBLIC, p === '/' ? 'index.html' : p.slice(1));
     if (!f) return sendJson(res, 400, { error: 'Bad path' });
     if (!path.extname(f) && fs.existsSync(f + '.html')) f += '.html'; // /terms, /privacy, /faq
     if (!fs.existsSync(f) && /text\/html/.test(req.headers.accept || '')) { // a page that does not exist: friendly page, not JSON
-      res.writeHead(404, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
-      return fs.createReadStream(path.join(PUBLIC, '404.html')).pipe(res);
+      return sendText(req, res, 404, 'text/html', await site.page(path.join(PUBLIC, '404.html'), ''));
     }
-    return sendFile(req, res, f);
+    if (path.extname(f) === '.html' && fs.existsSync(f)) return sendText(req, res, 200, 'text/html', await site.page(f, cfg.SITE_URL));
+    return sendFile(req, res, f, { cache: p.startsWith('/media/') ? 'public, max-age=86400' : undefined }); // home page clips
   } catch (e) {
     if (!e.status) console.error(e);
-    if (!res.headersSent) sendJson(res, e.status || 500, { error: e.message });
+    if (!res.headersSent) sendJson(res, e.status || 500, { error: userMessage(e) });
     else res.destroy();
   }
 });
@@ -398,6 +422,7 @@ server.requestTimeout = 0; // big chunk uploads on slow links
     console.log(`\n  Revive running at http://${cfg.HOST === '0.0.0.0' ? 'localhost' : cfg.HOST}:${cfg.PORT}`);
     console.log(`  AI engine: ${ai.available ? 'Real-ESRGAN ready (' + ai.models.join(', ') + ')' : 'not installed - Classic engine only (run scripts\\install-ai-engine.ps1 or scripts/install-ai-engine.sh)'}`);
     console.log(`  Data folder: ${cfg.DATA}`);
+    if (process.env.SITE_URL && !cfg.SITE_URL) console.log(`  SITE_URL is not a web address and was ignored: ${process.env.SITE_URL}`);
     console.log(auth.needsSetup()
       ? `  First visit: create the admin account in the browser.\n  From another computer you will need this one-time setup code: ${auth.setupCode()}\n`
       : '');

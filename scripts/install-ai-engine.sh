@@ -7,13 +7,15 @@ TMP="$(mktemp -t realesrgan.XXXXXX.zip)"
 trap 'rm -f "$TMP"' EXIT
 
 case "$(uname -s)" in
-  Linux)  URL="https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-ubuntu.zip" ;;
-  Darwin) URL="https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-macos.zip" ;;
+  Linux)  URL="https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-ubuntu.zip"; SHA256="e5aa6eb131234b87c0c51f82b89390f5e3e642b7b70f2b9bbe95b6a285a40c96" ;;
+  Darwin) URL="https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-macos.zip"; SHA256="e0ad05580abfeb25f8d8fb55aaf7bedf552c375b5b4d9bd3c8d59764d2cc333a" ;;
   *) echo "Unsupported OS: $(uname -s)" >&2; exit 1 ;;
 esac
 
 echo "Downloading Real-ESRGAN ncnn-vulkan..."
 curl -fsSL "$URL" -o "$TMP"
+if command -v sha256sum >/dev/null; then GOT="$(sha256sum < "$TMP")"; else GOT="$(shasum -a 256 < "$TMP")"; fi
+if [[ "${GOT%% *}" != "$SHA256" ]]; then echo "Download refused: SHA-256 is ${GOT%% *}, expected $SHA256" >&2; exit 1; fi
 rm -rf "$DEST"
 mkdir -p "$DEST"
 unzip -q "$TMP" -d "$DEST"

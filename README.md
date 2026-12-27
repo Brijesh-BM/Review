@@ -187,12 +187,13 @@ To go faster:
 | `WORKERS` | auto (AI 2, Classic 1) | Segments one job may run in parallel |
 | `AI_GPU` | `auto` | GPU id(s) for Real-ESRGAN, e.g. `0` or `0,1` |
 | `FFMPEG` / `FFPROBE` | from PATH | Custom FFmpeg binaries |
-| `IMAGE_MAX_MB` | `200` | Largest picture accepted by Revive Images |
-| `MAX_UPLOAD_GB` / `QUOTA_GB_PER_USER` | `100` / `0` | Video upload cap / per-user storage quota (`0` = unlimited) |
+| `IMAGE_MAX_MB` | `200` | Largest picture accepted by Revive Images. Behind Cloudflare use `95`: its free plan refuses uploads over 100 MB, and a picture is sent in one piece |
+| `MAX_UPLOAD_GB` / `QUOTA_GB_PER_USER` | `100` / `0` | Video upload cap / per-user storage quota for videos, photos and rendered results together (`0` = unlimited). New uploads are refused when it is full; renders are not |
 | `RETENTION_DAYS` / `INCOMPLETE_UPLOAD_HOURS` | `0` / `48` | Auto-delete finished files after N days (`0` = keep) / clean abandoned partial uploads |
 | `ALLOW_SIGNUP` | off | `1` enables self-registration (`POST /api/auth/register`) |
 | `STRICT_PRIVACY` | off | `1` prevents admins from browsing other users' private videos, photos, and previews |
 | `BLOCK_PRIVATE_WORKERS` | off | `1` blocks loopback/RFC1918/metadata addresses when adding GPU workers |
+| `SITE_URL` | (empty) | Public address, e.g. `https://video.example.com`. Fills in the sharing tags, `robots.txt` and `sitemap.xml`. Empty = search engines are asked not to list the site. With Docker it comes from `DOMAIN` |
 | `CONTACT_EMAIL` | (empty) | Contact address shown in the footer, FAQ, Terms and Privacy pages; hidden when empty |
 
 ## Project layout
@@ -210,10 +211,12 @@ lib/uploads.js       resumable chunked uploads, per-user ownership
 lib/presets.js       restoration profiles, targets, codecs
 lib/remote.js        GPU worker registry, load balancing, failover, transfers
 lib/images.js        Revive Images: photo uploads, picture types, sizes, rendering queue, ZIP downloads
+lib/site.js          robots.txt, sitemap.xml and sharing tags (SITE_URL)
 lib/icc.js           colour profiles of uploaded pictures (P3, Adobe RGB, ProPhoto, grey) to sRGB
 gpu-worker/          Python worker for NVIDIA GPUs (SeedVR2, Real-ESRGAN, any spandrel model)
 public/              the website (no build step); geometry.js is shared with the server
-scripts/             AI engine installers (Real-ESRGAN, RIFE)
+scripts/             AI engine installers (Real-ESRGAN, RIFE); make-demo-clip.js for the home page clip
+docs/BETA_CHECKLIST.md  launching a small invite-only beta: settings, backups, updates, going back
 docs/HOSTING.md      putting it online: Docker + Caddy, Cloudflare Tunnel, home network
 Dockerfile, docker-compose.yml, Caddyfile   server image with automatic HTTPS
 ```

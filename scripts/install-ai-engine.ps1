@@ -4,10 +4,13 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $dest = Join-Path $root 'tools\realesrgan'
 $url = 'https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-windows.zip'
+$sha256 = 'abc02804e17982a3be33675e4d471e91ea374e65b70167abc09e31acb412802d'
 $zip = Join-Path $env:TEMP 'realesrgan-ncnn-vulkan.zip'
 
 Write-Host "Downloading Real-ESRGAN ncnn-vulkan..."
 Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing
+$got = (Get-FileHash -Algorithm SHA256 $zip).Hash
+if ($got -ne $sha256) { Remove-Item $zip; throw "Download refused: SHA-256 is $got, expected $sha256" }
 if (Test-Path $dest) { Remove-Item -Recurse -Force $dest }
 New-Item -ItemType Directory -Force $dest | Out-Null
 Expand-Archive -Path $zip -DestinationPath $dest -Force

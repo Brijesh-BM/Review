@@ -5,6 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>FAQ · Revive</title>
 <meta name="description" content="Answers to common questions about Revive: restoring old videos and photos, speed, privacy and file formats.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Revive">
+<meta property="og:title" content="FAQ · Revive">
+<meta property="og:description" content="Answers to common questions about Revive: restoring old videos and photos, speed, privacy and file formats.">
+<!-- site-url -->
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%23111111'/><text x='16' y='22' font-size='16' font-family='Arial' font-weight='700' text-anchor='middle' fill='%23ffffff'>R</text></svg>">
 <link rel="stylesheet" href="/app.css">
 </head>
@@ -27,12 +32,13 @@
     <details><summary>What does Revive do?</summary>
       <p>Revive restores old videos and photos. It removes noise, compression damage, dust and flicker, repairs faded colour, can add colour to black-and-white material, and enlarges the result up to 4K for video and up to 8K or print size for photos.</p></details>
     <details><summary>How do I get an account?</summary>
-      <p>Accounts are created by the site administrator. <span data-contact-wrap hidden>Write to <a data-contact></a> to ask for one.</span><span data-no-contact>Ask the person who gave you this link.</span></p></details>
+      <p>Accounts are by invitation: the site administrator creates them. <span data-contact-wrap hidden>Write to <a data-contact></a> to ask for one.</span><span data-no-contact>Ask the person who gave you this link.</span></p></details>
     <details><summary>Does my phone or computer need a powerful graphics card?</summary>
       <p>No. All the work happens on our side. Your device only uploads the file and downloads the result, so any phone, tablet or laptop with a modern browser works.</p></details>
     <details><summary>Which files can I upload?</summary>
-      <p><b>Videos:</b> common formats such as MP4, MOV, MKV, AVI and MPEG, from VHS and DVD transfers to early digital video, of any length.<br>
-      <b>Photos:</b> JPEG, PNG, WebP, TIFF, BMP, HEIC and more, up to 200 MB each. You can upload many at once.</p></details>
+      <p><b>Videos:</b> common formats such as MP4, MOV, MKV, AVI and MPEG, from VHS and DVD transfers to early digital video, including full-length films.<br>
+      <b>Photos:</b> JPEG, PNG, WebP, TIFF, BMP, HEIC and more, up to <span data-photo-mb>200</span> MB each. You can upload many at once.<br>
+      Your account may have a storage limit. If it is full, delete something you no longer need.</p></details>
     <details><summary>What do I get back?</summary>
       <p><b>Videos:</b> an MKV or MP4 file (HEVC, AV1 or other codecs you choose) at up to 4K.<br>
       <b>Photos:</b> PNG, JPEG, WebP or TIFF in standard sRGB colour, marked for 300 dpi printing.</p></details>
@@ -57,9 +63,9 @@
   <h2>Privacy and your files</h2>
   <div class="faq">
     <details><summary>Who can see my files?</summary>
-      <p>Only you and the site administrators. Your files are never made public, never sold and never used to train AI models.</p></details>
+      <p><span data-when="shared">Only you and the site administrators.</span><span data-when="strict" hidden>Only you. Site administrators cannot open or list your files in Revive. The person who runs the server can still reach the files stored on it.</span> Your files are never made public, never sold and never used to train AI models.</p></details>
     <details><summary>How long are my files kept?</summary>
-      <p>Until you delete them. Use the × next to a picture to delete it with its results, or next to a video to delete the uploaded video. Finished videos are deleted from the Render queue. The administrator may also remove old files to free up space, so keep your own copies of results you want to keep.</p></details>
+      <p><span data-when="keeps">Until you delete them.</span><span data-when="expires" hidden>They are deleted automatically after <span data-days></span>: uploads and photos counted from when you added them, finished videos from when they were ready. You can delete them sooner.</span> Use the × next to a picture to delete it with its results, or next to a video to delete the uploaded video. Finished videos are deleted from the Render queue. <span data-when="keeps">The administrator may also remove old files to free up space.</span> Keep your own copies of results you want to keep.</p></details>
     <details><summary>Is the location in my photos kept?</summary>
       <p>No. Location, camera details and other hidden information are removed from restored photos.</p></details>
     <details><summary>Can I use the results commercially?</summary>

@@ -1,6 +1,9 @@
 'use strict';
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
 const zlib = require('node:zlib');
 
 const G = require('../public/geometry');
@@ -104,6 +107,26 @@ describe('crc32 & image sizing', () => {
   });
 });
 
+describe('site.js dialogs', () => {
+  it('escapes the title, message and button text', () => {
+    const made = [];
+    const el = () => ({ dataset: {}, showModal() {}, remove() {}, setAttribute() {} });
+    const document = {
+      documentElement: el(), body: { appendChild: (d) => { if (d.className === 'card dlg') made.push(d); } },
+      querySelector: () => null, querySelectorAll: () => [], addEventListener() {}, createElement: el,
+    };
+    const window = {};
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'public', 'site.js'), 'utf8'), {
+      document, window, localStorage: { getItem: () => null }, fetch: () => Promise.reject(new Error('offline')),
+      MutationObserver: class { observe() {} }, addEventListener() {},
+    });
+    const bad = '<img src=x onerror="alert(\'1\')">&';
+    window.ReviveUI.confirm(bad, { title: bad, okText: bad });
+    assert.doesNotMatch(made[0].innerHTML, /<img/);
+    assert.equal(made[0].innerHTML.split('&lt;img src=x onerror=&quot;alert(&#39;1&#39;)&quot;&gt;&amp;').length - 1, 3);
+  });
+});
+
 describe('security helpers', () => {
   it('blocks private, loopback, link-local, CGNAT, and IPv6-mapped private IPs', () => {
     for (const ip of ['127.0.0.1', '10.0.0.1', '172.16.0.5', '192.168.1.10', '169.254.169.254', '100.64.0.1', '::1', '::ffff:127.0.0.1', 'fe80::1', 'fd00::1']) {
@@ -119,6 +142,40 @@ describe('security helpers', () => {
     await assert.rejects(() => notify.assertSafeUrl('https://user:pass@example.com/hook'));
     await assert.rejects(() => notify.assertSafeUrl('https://127.0.0.1/hook'));
     await assert.rejects(() => notify.assertSafeUrl('https://169.254.169.254/latest/meta-data/'));
+  });
+
+  // Wrong passwords from one address are refused with 429 after 5 tries. Returns the last status.
+  const failLogins = async (user, n, headersFor, remoteAddress = '127.0.0.1') => {
+    let status;
+    for (let i = 0; i < n; i++) {
+      await auth.login({ username: user, password: 'wrong' }, { headers: headersFor(i), socket: { remoteAddress } }).catch((e) => { status = e.status; });
+    }
+    return status;
+  };
+  const withProxy = async (on, fn) => {
+    const prev = cfg.TRUST_PROXY;
+    cfg.TRUST_PROXY = on;
+    try { await fn(); } finally { cfg.TRUST_PROXY = prev; }
+  };
+
+  it('does not let a visitor escape the login limit with a made-up X-Forwarded-For', () => withProxy(true, async () => {
+    // nginx and Cloudflare append the address they saw to whatever the visitor sent.
+    assert.equal(await failLogins('spoof1', 7, (i) => ({ 'x-forwarded-for': `10.9.8.${i}, 203.0.113.9` })), 429);
+    // CF-Connecting-IP and X-Real-IP are ordinary headers a visitor can send through Caddy or nginx.
+    assert.equal(await failLogins('spoof2', 7, (i) => ({ 'x-forwarded-for': '203.0.113.10', 'cf-connecting-ip': `10.9.8.${i}`, 'x-real-ip': `10.9.8.${i}` })), 429);
+    // Not an address at all: use the connection's own.
+    assert.equal(await failLogins('spoof3', 7, (i) => ({ 'x-forwarded-for': `203.0.113.11, junk${i}` })), 429);
+  }));
+
+  it('keeps login limits per visitor behind a proxy, and ignores the header without TRUST_PROXY', async () => {
+    await withProxy(true, async () => {
+      assert.equal(await failLogins('shared', 7, () => ({ 'x-forwarded-for': '203.0.113.20' })), 429);
+      assert.equal(await failLogins('shared', 1, () => ({ 'x-forwarded-for': '203.0.113.21' })), 401);
+      assert.equal(await failLogins('shared', 1, () => ({ 'x-forwarded-for': '2001:db8::21' })), 401);
+    });
+    await withProxy(false, async () => {
+      assert.equal(await failLogins('direct', 7, (i) => ({ 'x-forwarded-for': `203.0.113.${30 + i}` }), '192.0.2.1'), 429);
+    });
   });
 
   it('exposes STRICT_PRIVACY enforcement helper', () => {

@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
+const http = require('node:http');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
@@ -108,6 +109,21 @@ describe('HTTP end-to-end integration', { timeout: 120_000 }, () => {
     assert.equal(rd.status, 200);
   });
 
+  it('answers malformed URLs with 400 and keeps running', async () => {
+    // fetch() repairs URLs before sending them, so write the request by hand.
+    const raw = (target) => new Promise((resolve, reject) => {
+      const s = net.connect(port, '127.0.0.1', () => s.write(`GET ${target} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n`));
+      let out = '';
+      s.on('data', (d) => (out += d));
+      s.on('error', reject);
+      s.on('close', () => resolve(Number(out.split(' ')[1])));
+    });
+    for (const target of ['/%', '/%zz', '/%E0%A4%A', '//', 'http://[bad/']) {
+      assert.equal(await raw(target), 400, target);
+    }
+    assert.equal((await reqJson(base, '/healthz')).status, 200);
+  });
+
   it('creates admin, registers bob & alice via ALLOW_SIGNUP=1', async () => {
     const a = await reqJson(base, '/api/auth/setup', { method: 'POST', body: { username: 'admin1', password: 'password123' } });
     assert.equal(a.status, 200);
@@ -157,6 +173,41 @@ describe('HTTP end-to-end integration', { timeout: 120_000 }, () => {
     assert.equal((await fetch(base + bobPreviewUrl, { headers: { Cookie: aliceCookie } })).status, 404);
     assert.equal((await fetch(base + bobPreviewUrl, { headers: { Cookie: adminCookie } })).status, 404);
     assert.equal((await reqJson(base, `/api/uploads/${bobUploadId}`, { cookie: adminCookie })).status, 404);
+  });
+
+  it("keeps one user out of another's previews however the path is written", async () => {
+    const aliceId = (await reqJson(base, '/api/auth/state', { cookie: aliceCookie })).data.user.id;
+    const [, , bobId, previewId, file] = bobPreviewUrl.split('/');
+    // The address starts in Alice's own folder and climbs into Bob's.
+    const tricks = ['..%2f', '..%5c', '../'].map((up) => `/previews/${aliceId}/${up}${bobId}/${previewId}/${file}`);
+    tricks.push(`/previews/${aliceId}/x/..%2f..%2f${bobId}/${previewId}/${file}`);
+    const rawGet = (target, cookie) => new Promise((resolve, reject) => { // fetch() would tidy up "/../" first
+      http.get({ host: '127.0.0.1', port, path: target, headers: { Cookie: cookie } }, (res) => {
+        let body = '';
+        res.on('data', (d) => (body += d));
+        res.on('end', () => resolve({ status: res.statusCode, body }));
+      }).on('error', reject);
+    });
+    const mask = (body, cookie) => reqJson(base, '/api/pins/mask', { method: 'POST', cookie, body: { ...body, prompt: { x: 0.5, y: 0.5 } } });
+    const wrong = [];
+    for (const t of tricks) {
+      const r = await rawGet(t, aliceCookie);
+      if (r.status !== 404) wrong.push(`GET ${t}: ${r.status}`);
+      const m = await mask({ previewUrl: t }, aliceCookie);
+      if (m.status !== 404) wrong.push(`mask ${t}: ${m.status}`);
+    }
+    // Files that do not exist: 404, and nothing about where the server keeps its data.
+    for (const p of [`/previews/${bobId}/${previewId}/nothing.jpg`, `/previews/${bobId}/${previewId}/`, `/previews/${bobId}/${previewId}/a%00.jpg`]) {
+      const answers = [await rawGet(p, bobCookie), await mask({ previewUrl: p }, bobCookie)];
+      for (const a of answers) {
+        const text = a.body ?? JSON.stringify(a.data);
+        if (a.status !== 404 || /ENOENT|EISDIR|[\\/]previews|revive-test/i.test(text)) wrong.push(`${p}: ${a.status} ${text}`);
+      }
+    }
+    assert.deepEqual(wrong, []);
+    // The owner still gets through: the file is read, and only then is the missing GPU worker noticed.
+    assert.equal((await rawGet(bobPreviewUrl, bobCookie)).status, 200);
+    assert.equal((await mask({ previewUrl: bobPreviewUrl }, bobCookie)).status, 501);
   });
 
   it('renders a custom trimmed clip and exports an animated before/after wipe reel', async () => {

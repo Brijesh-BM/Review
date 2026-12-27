@@ -2,8 +2,22 @@
 {$DOMAIN} {
 	encode zstd gzip
 
-	# Uploads arrive in 16 MB chunks; allow a little headroom, refuse anything bigger.
-	request_body {
+	# Photos arrive as one request, up to IMAGE_MAX_MB (docker-compose.yml gives Revive the same value).
+	# MiB, because Revive counts 1 MB as 1024 x 1024 bytes.
+	@photo {
+		method POST
+		path /api/images
+	}
+	request_body @photo {
+		max_size {$IMAGE_MAX_MB:200}MiB
+	}
+
+	# Videos arrive in 16 MB chunks; allow a little headroom, refuse anything bigger.
+	@notPhoto not {
+		method POST
+		path /api/images
+	}
+	request_body @notPhoto {
 		max_size 32MB
 	}
 

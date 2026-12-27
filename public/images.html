@@ -4,13 +4,20 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Revive Images: restore and upscale photos to 4K and 8K</title>
+<meta name="description" content="Restore old prints, scans and phone photos: remove noise and damage, repair faded colour, and enlarge up to 8K or print size.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Revive">
+<meta property="og:title" content="Revive Images: restore and upscale photos to 4K and 8K">
+<meta property="og:description" content="Restore old prints, scans and phone photos: remove noise and damage, repair faded colour, and enlarge up to 8K or print size.">
+<!-- site-url -->
+<meta name="robots" content="noindex">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%23111111'/><text x='16' y='22' font-size='16' font-family='Arial' font-weight='700' text-anchor='middle' fill='%23ffffff'>R</text></svg>">
 <link rel="stylesheet" href="/app.css">
 </head>
 <body class="imgsite">
 <header class="top">
   <a class="brand" href="/images.html" aria-label="Revive Images home"><span class="mark">R</span><span>Revive <em class="sub">Images</em></span></a>
-  <nav class="tabs">
+  <nav class="tabs" aria-label="Main">
     <a class="tab" href="/">Studio</a>
     <a class="tab" href="/#queue">Render queue</a>
     <a class="tab" href="/#workers" id="workersTab" hidden>GPU workers</a>
@@ -77,19 +84,23 @@
             <p class="muted small" id="curMeta"></p>
           </div>
           <div class="row gap wrap">
-            <button class="btn ghost slim" id="rotL" title="Turn left">⟲</button>
-            <button class="btn ghost slim" id="rotR" title="Turn right">⟳</button>
+            <button class="btn ghost slim" id="rotL" title="Turn left" aria-label="Turn left">⟲</button>
+            <button class="btn ghost slim" id="rotR" title="Turn right" aria-label="Turn right">⟳</button>
             <div class="seg" id="viewMode"><button data-v="compare" class="active">Before / after</button><button data-v="source">Original</button></div>
           </div>
         </div>
         <div class="viewer" id="viewer">
-          <div class="compare" id="compare">
+          <div class="compare" id="compare" role="slider" tabindex="0" aria-label="Before and after comparison divider" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50">
             <img id="imgBefore" alt="Original picture" draggable="false">
             <img id="imgAfter" alt="Restored picture" draggable="false">
             <div class="divider" id="divider"><span>⟷</span></div>
             <div class="pinlayer" id="pinLayer"></div>
             <div class="tag l" id="tagBefore">Original</div><div class="tag r" id="tagAfter">Revive</div>
           </div>
+        </div>
+        <div class="pinbar" id="pinBar" hidden>
+          <p class="small" id="pinHint" role="status"></p>
+          <div class="row gap wrap"><button class="btn slim primary" id="pinPickBtn" type="button" hidden>Choose colour</button><button class="btn slim ghost" id="pinCancelBtn" type="button">Cancel</button></div>
         </div>
         <div class="row between wrap gap small muted">
           <span id="resultInfo"></span>
@@ -117,7 +128,7 @@
           <button class="engine" data-engine="classic"><b>Classic</b><span>Clean-up + Lanczos. Never invents detail: right for text and documents.</span></button>
         </div>
         <div class="field" id="modelField"><label>AI model <i class="tip" title="Real-ESRGAN x4plus rebuilds photo texture best. AnimeVideo / x4plus Anime keep clean lines and flat colour for anime, cartoons and logos. General v3 is lighter and faster.">?</i></label>
-          <select id="modelSel"></select></div>
+          <select id="modelSel" aria-label="AI model"></select></div>
         <div class="field slider" id="strengthField"><label>AI strength <output id="strengthOut"></output> <i class="tip" title="100% = pure AI. Lower values mix in a plain enlargement of your picture: it keeps the real texture and avoids a waxy, painted look. 80–90% suits most photos; 100% for anime and logos.">?</i></label>
           <input type="range" data-k="aiStrength" min="0.5" max="1" step="0.05"></div>
         <div class="field" id="faceField"><label>Face restoration <i class="tip" title="Finds every face and rebuilds it with GFPGAN v1.4, a model trained only on faces. Natural keeps more of the original face; Strong is cleanest but can look less like the person. Needs the GPU worker.">?</i></label>
@@ -132,7 +143,7 @@
           <div class="field slider" id="amountField"><label>Colour amount <output id="amountOut"></output></label>
             <input type="range" data-k="colorAmount" min="0.5" max="1.3" step="0.05"></div>
           <div class="field col" id="pinsField"><label>Colour pins <i class="tip" title="Tell the AI the true colour of something: a saree, a shirt, a car. Click Pin a colour, then click the object on the picture, or drag a box around it (best for clothes), and pick its colour. Needs the GPU worker with SAM 2.">?</i> <span class="muted small" id="pinNote"></span></label>
-            <div class="row gap"><button class="btn slim" id="pinBtn">📍 Pin a colour</button><input type="color" id="pinColor" class="offscreen" value="#b02a37"></div>
+            <div class="row gap"><button class="btn slim" id="pinBtn">📍 Pin a colour</button><input type="color" id="pinColor" class="offscreen" value="#b02a37" tabindex="-1" aria-hidden="true"></div>
             <div class="pinlist" id="pinList"></div></div>
         </details>
 
@@ -185,7 +196,7 @@
 
 
 <div class="pinmenu" id="pinMenu" hidden></div>
-<div class="toast" id="toast" hidden></div>
+<div class="toast" id="toast" role="status" hidden></div>
 <script src="/site.js"></script>
 <script src="/motion.js"></script>
 <script src="/images.js"></script>

@@ -10,16 +10,15 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Pre-download the default model so the first job starts immediately.
-RUN mkdir -p models && python -c "import urllib.request as u; u.urlretrieve('https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-general-x4v3.pth','models/realesr-general-x4v3.pth')"
-
 # Optional SeedVR2 (best quality, needs 16 GB+ VRAM): build with --build-arg WITH_SEEDVR2=1
 ARG WITH_SEEDVR2=0
 RUN if [ "$WITH_SEEDVR2" = "1" ]; then \
       git clone --depth 1 https://github.com/numz/ComfyUI-SeedVR2_VideoUpscaler /opt/seedvr2 && \
       pip install --no-cache-dir -r /opt/seedvr2/requirements.txt ; fi
 
-COPY engines.py worker.py colorize.py dust.py ./
+COPY engines.py worker.py colorize.py downloads.py dust.py realbasicvsr.py ./
+# Pre-download the default model (checked against its SHA-256) so the first job starts immediately.
+RUN python -c "import engines; engines.ensure_model_file('realesr-general-x4v3')"
 COPY docker-entrypoint.sh /usr/local/bin/
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh
 

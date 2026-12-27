@@ -28,7 +28,7 @@ Whichever you choose, the heavy AI work can run on [GPU workers](../gpu-worker/R
    ```bash
    echo "DOMAIN=video.example.com" > .env
    docker compose up -d
-   docker compose logs revive4k      # shows the one-time setup code
+   docker compose logs revive        # shows the one-time setup code
    ```
 5. **Create the admin account.** Open `https://video.example.com` and enter the **setup code** from the log.
    - The code stops anyone else who finds the site first from claiming the admin account.
@@ -36,7 +36,7 @@ Whichever you choose, the heavy AI work can run on [GPU workers](../gpu-worker/R
 
 How the pieces fit together:
 - **HTTPS certificates:** Caddy fetches and renews them by itself.
-- **The data volume** (`revive4k-data`) holds the accounts, uploads and renders. Back it up.
+- **The data volume** (`revive-data`) holds the accounts, uploads and renders. Back it up: [BETA_CHECKLIST.md](BETA_CHECKLIST.md) has tested commands for backup, restore, updates and going back. Docker puts the folder's name in front, for example `revive4k_revive-data`; `docker volume ls` shows it.
 - **Updating:** copy the new files over the old ones, then run `docker compose up -d --build`.
 
 ## B. Your own PC through a Cloudflare Tunnel
@@ -57,7 +57,9 @@ No port forwarding, and your home IP address stays hidden.
    ```
 4. **Create the admin account.** Open `https://video.example.com` and enter the setup code shown in the Revive window.
 
-Cloudflare's free plan accepts uploads up to 100 MB per request. Revive uploads in 16 MB pieces, so movies of any size work.
+Cloudflare's free plan accepts uploads up to 100 MB per request:
+- **Movies** of any size work, because Revive uploads them in 16 MB pieces.
+- **Photos** are sent in one request, so Cloudflare refuses any photo over 100 MB before it reaches Revive, even though Revive itself accepts up to 200 MB. Set `$env:IMAGE_MAX_MB = '95'` before starting Revive, so that people see a clear message instead of a failed upload. The same limit applies to option A if you turn on Cloudflare's proxy (orange cloud) for the domain.
 
 ## C. Home network only
 
@@ -68,6 +70,25 @@ $env:HOST = '0.0.0.0'; node server.js
 ```
 
 This is plain HTTP, so only do it on a network you trust. Anyone connecting from another device needs the one-time setup code to create the first admin.
+
+---
+
+## Using nginx instead of Caddy
+
+Set `TRUST_PROXY=1` and let nginx write these headers. Without the `X-Forwarded-For` line, nginx passes on whatever address a visitor claims to have, which defeats the limit on wrong passwords:
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:4000;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    client_max_body_size 200m;   # photos arrive in one request (IMAGE_MAX_MB)
+}
+```
+
+Revive uses the last address in `X-Forwarded-For`, the one written by the proxy in front of it. With two proxies in a row (such as Cloudflare in front of nginx), that is the first proxy's address, so visitors share one limit unless the inner proxy is set up to restore the real address (nginx `real_ip`, Caddy `trusted_proxies`).
 
 ---
 
@@ -96,8 +117,10 @@ What you still need to do:
 | `LOCAL_SLOTS` | `2` | Segments rendering at once on the server itself |
 | `TRUST_PROXY` | off | Set to `1` behind Caddy, nginx or Cloudflare |
 | `REVIVE_DATA` | `./data` | Where everything is stored |
+| `IMAGE_MAX_MB` | `200` | Largest photo. With Docker, set it in `.env`: Caddy then uses the same limit. Use `95` behind Cloudflare (100 MB limit) |
 
 ## Testing status
 
 - **Tested on Windows:** the server, accounts, setup code, proxy handling and security headers.
-- **Not yet built or run:** the Docker image and Caddy setup. Docker wasn't available on the development machine. Start with a short test clip after the first deployment.
+- **Tested with Docker on a Windows PC:** building the image, Caddy with its own `localhost` certificate, an update, going back, and a backup with restore.
+- **Not yet tested:** a real server with a public domain and a Let's Encrypt certificate. Start with a short test clip after the first deployment.

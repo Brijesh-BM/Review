@@ -26,11 +26,15 @@ jobs:
         with:
           python-version: '3.12'
       - name: Check Python syntax
-        run: python -m py_compile gpu-worker/worker.py gpu-worker/engines.py gpu-worker/colorize.py gpu-worker/dust.py gpu-worker/steady.py gpu-worker/realbasicvsr.py gpu-worker/smoke_test.py
+        run: python -m py_compile gpu-worker/worker.py gpu-worker/engines.py gpu-worker/colorize.py gpu-worker/downloads.py gpu-worker/dust.py gpu-worker/steady.py gpu-worker/realbasicvsr.py gpu-worker/smoke_test.py
+      - name: Check the worker image contains every module it imports
+        run: python scripts/check-worker-image.py
       - name: Install minimal worker deps & run CPU smoke test
         run: |
           pip install --quiet fastapi uvicorn python-multipart Pillow numpy cryptography
           RUN_BENCH=0 python gpu-worker/smoke_test.py
+      - name: Run worker tests
+        run: python -m unittest discover -s tests -v
 
   docker-build:
     runs-on: ubuntu-latest
