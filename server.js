@@ -177,6 +177,7 @@ const routes = [
     const b = await readJsonBody(req);
     await auth.deleteSelf(user, b.password);
     await jobs.removeAllForUser(user.id);
+    await engine.removePreviews(user.id);
     await uploads.removeAllForUser(user.id);
     await images.removeAllForUser(user.id);
     return { ok: true, setCookie: auth.clearCookie(req) };
